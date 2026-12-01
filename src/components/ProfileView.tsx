@@ -8,11 +8,12 @@ import { toast } from '@/lib/toast';
 import { isPlus, paidTotal, peso, shortDate, takeHome, yearLabel } from '@/lib/format';
 import { PRESENCE_LABEL, useStatuses } from '@/lib/presence';
 import { supabase } from '@/lib/supabase';
-import type { Listing, Order, Profile, Rating, Review } from '@/lib/types';
+import type { Listing, Order, Post, Profile, Rating, Review } from '@/lib/types';
 import { useFocusLoad } from '@/lib/useFocusLoad';
 import { colors, font, space, themed } from '@/theme';
 import { ListingCard, ListingPhoto } from './ListingCard';
 import { MenuSheet } from './MenuSheet';
+import { PostCard } from './PostCard';
 import { useGridColumns } from '@/lib/layout';
 import { StatusDot } from './StatusDot';
 import { Avatar, Badge, Button, Card, Empty, Loading, Row, Stars, Text } from './ui';
@@ -26,6 +27,8 @@ type Data = {
   /** My own item orders, as buyer or seller (empty on other people's profiles). */
   orders: Order[];
   connections: number;
+  /** Their "Offering tutoring" posts, newest first. */
+  tutoringPosts: Post[];
   /** Between me and this student: none, a request I sent, a request they sent, or connected. */
   link: 'none' | 'sent' | 'received' | 'connected';
 };
@@ -35,7 +38,7 @@ export function useProfileData(userId: string) {
   const { me } = useMe();
   const [data, setData] = useState<Data | null>(null);
   const load = async () => {
-    const [p, r, rv, l, ord, c, mine] = await Promise.all([
+    const [p, r, rv, l, ord, c, mine, tp] = await Promise.all([
       supabase.from('profiles').select('*').eq('id', userId).single(),
       supabase.from('profile_ratings').select('*').eq('user_id', userId),
       supabase.from('reviews').select('*, reviewer:profiles!reviews_reviewer_id_fkey(*)').eq('reviewee_id', userId).order('created_at', { ascending: false }).limit(5),
@@ -54,6 +57,13 @@ export function useProfileData(userId: string) {
         .or(`and(follower_id.eq.${me.id},following_id.eq.${userId}),and(follower_id.eq.${userId},following_id.eq.${me.id})`)
         .limit(1)
         .maybeSingle(),
+      supabase
+        .from('posts')
+        .select('*, author:profiles!posts_author_id_fkey(*), comments(count)')
+        .eq('author_id', userId)
+        .eq('type', 'offer_tutoring')
+        .order('created_at', { ascending: false })
+        .limit(10),
     ]);
     if (!p.data) return;
     setData({
@@ -63,6 +73,7 @@ export function useProfileData(userId: string) {
       listings: (l.data as Listing[]) ?? [],
       orders: (ord.data as Order[]) ?? [],
       connections: c.count ?? 0,
+      tutoringPosts: (tp.data as Post[]) ?? [],
       link: !mine.data ? 'none' : mine.data.status === 'accepted' ? 'connected' : mine.data.follower_id === me.id ? 'sent' : 'received',
     });
   };
@@ -79,7 +90,7 @@ export function ProfileView({ data, reload }: { data: Data | null; reload: () =>
   const [shownLink, setShownLink] = useState<Data['link'] | null>(null);
   const statuses = useStatuses([data?.profile.id]);
   if (!data) return <Loading />;
-  const { profile: p, ratings, reviews, listings, orders, connections } = data;
+  const { profile: p, ratings, reviews, listings, orders, connections, tutoringPosts } = data;
   const link = shownLink ?? data.link;
   const refresh = async () => {
     await reload();
@@ -248,7 +259,7 @@ export function ProfileView({ data, reload }: { data: Data | null; reload: () =>
             <Row>
               <Ionicons name="cash-outline" size={18} color={colors.primary} />
               <Text style={{ fontFamily: font.bold }}>{peso(p.tutor_rate)} / hour</Text>
-              <Text variant="muted">· Online via Zoom, Meet or Teams</Text>
+              <Text variant="muted">· Online on PASA</Text>
             </Row>
             {isMe ? (
               <Button title="Edit tutor profile" variant="outline" small onPress={() => router.push('/become-tutor')} />
@@ -270,13 +281,23 @@ export function ProfileView({ data, reload }: { data: Data | null; reload: () =>
         )}
       </Card>
 
+      {/* Their "Offering tutoring" posts */}
+      {tutoringPosts.length > 0 && (
+        <View style={{ gap: space(3) }}>
+          <Text variant="title">{isMe ? 'My tutoring posts' : 'Tutoring posts'}</Text>
+          {tutoringPosts.map((t) => (
+            <PostCard key={t.id} post={t} onRemove={() => reload()} />
+          ))}
+        </View>
+      )}
+
       {isMe && !isPlus(p) && (
         <Card onPress={() => router.push('/plus')} style={{ backgroundColor: colors.warningSoft, borderColor: colors.warningSoft }}>
           <Row>
             <Ionicons name="star" size={22} color={colors.warning} />
             <View style={{ flex: 1 }}>
               <Text variant="title">Get PASA Plus</Text>
-              <Text variant="muted">Lower commission, free boosts and a Plus badge.</Text>
+              <Text variant="muted">50% lower commission, monthly boosts and a Plus badge.</Text>
             </View>
             <Ionicons name="chevron-forward" size={20} color={colors.warning} />
           </Row>
@@ -337,19 +358,22 @@ export function ProfileView({ data, reload }: { data: Data | null; reload: () =>
 function OrderRow({ order: o, meId }: { order: Order; meId: string }) {
   const buying = o.buyer_id === meId;
   const other = buying ? o.seller : o.buyer;
-  const delivered = !!o.delivered_at;
   const badge: { label: string; tone: 'yellow' | 'blue' | 'green' | 'red' } =
     o.status === 'completed'
       ? { label: buying ? 'Received' : 'Sold', tone: 'green' }
-      : o.status === 'cancelled'
-        ? { label: 'Cancelled', tone: 'red' }
-        : buying
-          ? delivered
-            ? { label: 'Confirm receipt', tone: 'blue' }
-            : { label: 'Waiting for seller', tone: 'yellow' }
-          : delivered
-            ? { label: 'Waiting for buyer', tone: 'blue' }
-            : { label: 'To deliver', tone: 'yellow' };
+      : o.status === 'cancelled' || o.status === 'declined'
+        ? { label: o.status === 'declined' ? 'Declined' : 'Cancelled', tone: 'red' }
+        : o.cancel_requested_at
+          ? { label: 'Cancellation requested', tone: 'yellow' }
+          : !o.accepted_at
+            ? { label: buying ? 'Waiting for seller' : 'Accept or decline', tone: 'yellow' }
+            : buying
+              ? o.received_at
+                ? { label: 'Waiting for seller', tone: 'blue' }
+                : { label: 'Confirm receipt', tone: 'blue' }
+              : o.delivered_at
+                ? { label: 'Waiting for buyer', tone: 'blue' }
+                : { label: 'To deliver', tone: 'yellow' };
   return (
     <Card onPress={() => router.push({ pathname: '/activity', params: { tab: 'orders' } })} style={{ flexDirection: 'row', alignItems: 'center', gap: 14, padding: space(3) }}>
       <View style={{ width: 64, height: 64, borderRadius: 14, overflow: 'hidden' }}>{o.listing && <ListingPhoto listing={o.listing} height={64} />}</View>

@@ -71,30 +71,24 @@ export const CATEGORIES = [
   { key: 'school_supplies', label: 'School supplies', icon: 'pencil' },
   { key: 'lab_equipment', label: 'Lab equipment', icon: 'flask' },
   { key: 'drafting_tools', label: 'Drafting tools', icon: 'construct' },
+] as const;
+export type CategoryKey = (typeof CATEGORIES)[number]['key'];
+// Uniforms and gadgets are no longer sold; these labels only show on older orders.
+const OLD_CATEGORIES = [
   { key: 'uniform', label: 'Uniforms', icon: 'shirt' },
   { key: 'gadget', label: 'Academic gadgets', icon: 'laptop' },
 ] as const;
-export type CategoryKey = (typeof CATEGORIES)[number]['key'];
-export const categoryOf = (key: string) => CATEGORIES.find((c) => c.key === key) ?? CATEGORIES[0];
+export const categoryOf = (key: string) => [...CATEGORIES, ...OLD_CATEGORIES].find((c) => c.key === key) ?? CATEGORIES[0];
 
-// Online tutoring happens on a third-party app; PASA only stores the link.
-export const PLATFORMS = ['Zoom', 'Google Meet', 'MS Teams'] as const;
-const PLATFORM_DOMAINS: Record<string, string[]> = {
-  Zoom: ['zoom.us', 'zoom.com'],
-  'Google Meet': ['meet.google.com'],
-  'MS Teams': ['teams.microsoft.com', 'teams.live.com'],
-};
-/** True if the meeting link belongs to the chosen platform (meeting links are the only links allowed). */
-export function isMeetingLink(platform: string, link: string) {
-  try {
-    const host = new URL(link.trim()).hostname.toLowerCase();
-    return (PLATFORM_DOMAINS[platform] ?? []).some((d) => host === d || host.endsWith(`.${d}`));
-  } catch {
-    return false;
-  }
-}
+// Online tutoring happens inside PASA ("Meet now"). Older bookings kept the Zoom / Meet / Teams name.
+export const MEET_PLATFORM = 'PASA Meet';
 
-export const CANCEL_CUTOFF_MIN = 15; // free cancellation until 15 minutes before a session
+// The website. "Meet now" on Android opens the call here, in the phone's browser.
+export const SITE_URL = 'https://pasaph.vercel.app';
+
+export const CANCEL_CUTOFF_MIN = 30; // a paid session can be cancelled (by request) until 30 minutes before it starts
+export const SESSION_CANCEL_ANSWER_MIN = 30; // the tutor has 30 minutes to answer, or it's cancelled automatically
+export const ORDER_CANCEL_ANSWER_MIN = 60; // the seller has 1 hour to answer, or it's cancelled automatically
 export const DELIVERY_NOTE = 'Delivery is by internal arrangement. Agree on how and where with the seller in chat.';
 
 // Landing page links. Fill these in once the group creates them (business email, Facebook page, APK link).
@@ -103,8 +97,11 @@ export const FACEBOOK_PAGE_NAME = 'PASA: Peer Academic Services and Assets';
 export const INSTAGRAM_URL = 'https://www.instagram.com/pasaofficial.2026/';
 export const FACEBOOK_URL = 'https://www.facebook.com/profile.php?id=61594780997769';
 
-// Banks offered for Online Banking payments and withdrawals.
-export const BANKS = ['BDO Unibank', 'BPI', 'Metrobank', 'UnionBank', 'Landbank', 'PNB', 'Security Bank', 'RCBC', 'China Bank', 'EastWest Bank'];
+// Banks and e-wallets that accept QR Ph, for withdrawals.
+export const BANKS = [
+  'BDO Unibank', 'BPI', 'Metrobank', 'UnionBank', 'Landbank', 'PNB', 'Security Bank', 'RCBC', 'China Bank', 'EastWest Bank',
+  'GoTyme Bank', 'Maribank', 'ShopeePay', 'GrabPay',
+];
 export const ANDROID_APK_URL = 'https://expo.dev/artifacts/eas/hE0h1mNmTYPfVY0db2sHJLVzBoeGPNytUC17xrTt1sg.apk';
 // Store badges on the landing page. PASA isn't listed yet: the Google Play badge downloads ANDROID_APK_URL while it's set,
 // and the App Store badge opens the App Store itself.

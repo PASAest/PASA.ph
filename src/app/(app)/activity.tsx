@@ -3,11 +3,12 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { useState } from 'react';
 import { Linking, ScrollView, View } from 'react-native';
 import { Screen } from '@/components/Screen';
-import { Avatar, Badge, Button, Card, Chip, Empty, Field, Loading, Row, Text } from '@/components/ui';
-import { CANCEL_CUTOFF_MIN, isMeetingLink } from '@/config';
+import { Avatar, Badge, Button, Card, Chip, Empty, Loading, Row, Text, type IconName } from '@/components/ui';
+import { CANCEL_CUTOFF_MIN, MEET_PLATFORM, ORDER_CANCEL_ANSWER_MIN, SESSION_CANCEL_ANSWER_MIN } from '@/config';
 import { confirm, notify, openChat } from '@/lib/actions';
 import { useMe } from '@/lib/auth';
 import { dateTime, fullName, paidTotal, peso, takeHome } from '@/lib/format';
+import { openMeet } from '@/lib/meet';
 import { supabase } from '@/lib/supabase';
 import { toast } from '@/lib/toast';
 import type { Booking, BookingStatus, Order, Profile } from '@/lib/types';
@@ -17,7 +18,9 @@ import { colors, font } from '@/theme';
 
 type Tab = 'sessions' | 'orders';
 
-const BOOKING_STATUS: Record<BookingStatus, { label: string; tone: 'yellow' | 'blue' | 'green' | 'gray' | 'red' }> = {
+type Tone = 'yellow' | 'blue' | 'green' | 'gray' | 'red';
+
+const BOOKING_STATUS: Record<BookingStatus, { label: string; tone: Tone }> = {
   requested: { label: 'Waiting for tutor', tone: 'yellow' },
   accepted: { label: 'Accepted · pay to confirm', tone: 'blue' },
   paid: { label: 'Confirmed', tone: 'green' },
@@ -26,12 +29,15 @@ const BOOKING_STATUS: Record<BookingStatus, { label: string; tone: 'yellow' | 'b
   cancelled: { label: 'Cancelled', tone: 'red' },
 };
 
-const ORDER_STATUS: Record<Order['status'], { label: string; tone: 'yellow' | 'blue' | 'green' | 'gray' | 'red' }> = {
-  paid: { label: 'Paid · meet to hand over', tone: 'blue' },
+const ORDER_STATUS: Record<Order['status'], { label: string; tone: Tone }> = {
+  paid: { label: 'Paid · coordinate via chat', tone: 'blue' },
   completed: { label: 'Completed', tone: 'green' },
   returned: { label: 'Returned', tone: 'gray' }, // older rentals only
+  declined: { label: 'Declined', tone: 'red' },
   cancelled: { label: 'Cancelled', tone: 'red' },
 };
+
+const clock = (ms: number) => new Date(ms).toLocaleTimeString('en-PH', { hour: 'numeric', minute: '2-digit' });
 
 // 3.6 · My Activity: tutoring sessions and item orders, with the next step for each
 export default function Activity() {
@@ -43,6 +49,8 @@ export default function Activity() {
   const [reviewed, setReviewed] = useState<Set<string>>(new Set());
 
   const load = async () => {
+    // Cancellation requests nobody answered in time are cancelled (and refunded) first.
+    await supabase.rpc('expire_cancel_requests');
     const [b, o, r] = await Promise.all([
       supabase
         .from('bookings')
@@ -90,10 +98,6 @@ export default function Activity() {
   );
 }
 
-async function setPaymentStatus(refId: string, status: 'released' | 'refunded') {
-  await supabase.from('payments').update({ status }).eq('ref_id', refId).eq('status', 'held');
-}
-
 function Person({ label, person }: { label: string; person?: Profile }) {
   return (
     <Row>
@@ -105,48 +109,70 @@ function Person({ label, person }: { label: string; person?: Profile }) {
   );
 }
 
+function Line({ icon, text, color = colors.muted }: { icon: IconName; text: string; color?: string }) {
+  return (
+    <Row>
+      <Ionicons name={icon} size={16} color={color} />
+      <Text variant="muted" style={{ flex: 1 }}>
+        {text}
+      </Text>
+    </Row>
+  );
+}
+
+function Notice({ icon, text, tone = 'warning' }: { icon: IconName; text: string; tone?: 'warning' | 'danger' }) {
+  const fg = tone === 'danger' ? colors.danger : colors.warning;
+  const bg = tone === 'danger' ? colors.dangerSoft : colors.warningSoft;
+  return (
+    <View style={{ backgroundColor: bg, borderRadius: 10, padding: 10, flexDirection: 'row', gap: 8 }}>
+      <Ionicons name={icon} size={18} color={fg} />
+      <Text style={{ color: fg, fontFamily: font.bold, flex: 1 }}>{text}</Text>
+    </View>
+  );
+}
+
+/** Runs one step (an update on the order or booking), then shows a message or the error. */
+async function step(table: 'orders' | 'bookings', id: string, values: Record<string, unknown>, done: string, onChange: () => void) {
+  const { error } = await supabase.from(table).update(values).eq('id', id);
+  if (error) return notify('Something went wrong', error.message);
+  if (done) toast(done);
+  onChange();
+}
+
+const NOW = () => new Date().toISOString();
+
 function BookingCard({ booking: b, me, reviewed, onChange }: { booking: Booking; me: Profile; reviewed: boolean; onChange: () => void }) {
   const isTutor = b.tutor_id === me.id;
-  const online = b.mode === 'online';
-  const [link, setLink] = useState(b.meeting_link);
-  const where = online ? `Online via ${b.platform}` : b.location;
-
-  const saveLink = async () => {
-    if (!isMeetingLink(b.platform, link)) return notify('Check the link', `Paste the ${b.platform} meeting link (it should start with https://).`);
-    const { error } = await supabase.from('bookings').update({ meeting_link: link.trim() }).eq('id', b.id);
-    if (error) return notify('Could not save link', error.message);
-    onChange();
-  };
   const other = isTutor ? b.student : b.tutor;
   const now = useNow();
   const minutesToStart = (new Date(b.starts_at).getTime() - now) / 60000;
-  const delivered = !!b.delivered_at;
-  const canCancel = ['requested', 'accepted', 'paid'].includes(b.status) && minutesToStart > CANCEL_CUTOFF_MIN && !delivered;
-  const startsSoon = b.status === 'paid' && minutesToStart <= 60 && minutesToStart > -b.duration_min;
   const started = minutesToStart <= 0;
-  const status =
-    b.status === 'paid' && delivered
-      ? { label: isTutor ? 'Session held · waiting for student' : 'Session held · confirm to pay', tone: 'blue' as const }
-      : BOOKING_STATUS[b.status];
+  const paid = b.status === 'paid';
+  const tutorDone = !!b.delivered_at;
+  const studentDone = !!b.received_at;
+  const confirmed = tutorDone || studentDone;
+  const requested = paid && !!b.cancel_requested_at;
+  const answerBy = requested ? new Date(b.cancel_requested_at!).getTime() + SESSION_CANCEL_ANSWER_MIN * 60000 : 0;
+  const onPasa = !b.meeting_link; // older bookings kept a Zoom / Meet / Teams link
+  const where = onPasa ? `Online on PASA (${MEET_PLATFORM})` : `Online via ${b.platform}`;
+  // "Meet now" opens 15 minutes before the start and stays until an hour after the planned end.
+  const meetOpen = paid && !!b.meeting_code && minutesToStart <= 15 && minutesToStart > -(b.duration_min + 60);
+  const startsSoon = paid && !requested && minutesToStart <= 60 && minutesToStart > -b.duration_min;
 
-  const update = async (status: BookingStatus) => {
-    const { error } = await supabase.from('bookings').update({ status }).eq('id', b.id);
-    if (error) return notify('Something went wrong', error.message);
-    if (status === 'completed') await setPaymentStatus(b.id, 'released');
-    if (status === 'cancelled') await setPaymentStatus(b.id, 'refunded');
-    onChange();
-  };
+  const status = requested
+    ? { label: 'Cancellation requested', tone: 'yellow' as const }
+    : paid && tutorDone && !studentDone
+      ? { label: isTutor ? 'Waiting for student' : 'Tutor confirmed · your turn', tone: 'blue' as const }
+      : paid && studentDone && !tutorDone
+        ? { label: isTutor ? 'Student confirmed · your turn' : 'Waiting for tutor', tone: 'blue' as const }
+        : BOOKING_STATUS[b.status];
 
-  const confirmSession = async () => {
-    const { error } = await supabase.from('bookings').update({ delivered_at: new Date().toISOString() }).eq('id', b.id);
-    if (error) return notify('Could not confirm', error.message);
-    toast('Session confirmed. The student was asked to confirm and pay.');
-    onChange();
-  };
+  const set = (values: Record<string, unknown>, done = '') => step('bookings', b.id, values, done, onChange);
 
-  const cancel = async () => {
-    const refund = b.status === 'paid' ? ' Your payment will be refunded.' : '';
-    if (await confirm('Cancel this session?', `Free cancellation until ${CANCEL_CUTOFF_MIN} minutes before it starts.${refund}`, 'Cancel session')) update('cancelled');
+  const cancelDirect = async () => {
+    const refund = paid ? ` ${other?.first_name}'s payment will be refunded.` : '';
+    const title = isTutor && b.status === 'requested' ? 'Decline this request?' : 'Cancel this session?';
+    if (await confirm(title, `${b.subject} on ${dateTime(b.starts_at)}.${refund}`, 'Cancel session')) set({ status: 'cancelled' }, 'Session cancelled');
   };
 
   return (
@@ -157,69 +183,98 @@ function BookingCard({ booking: b, me, reviewed, onChange }: { booking: Booking;
       </Row>
       <Text variant="title">{b.subject}</Text>
       <Person label={isTutor ? 'Student:' : 'Tutor:'} person={other} />
-      <Row>
-        <Ionicons name="time-outline" size={16} color={colors.muted} />
-        <Text variant="muted">
-          {dateTime(b.starts_at)} · {b.duration_min} min
-        </Text>
-      </Row>
-      <Row>
-        <Ionicons name={online ? 'videocam-outline' : 'location-outline'} size={16} color={colors.muted} />
-        <Text variant="muted">{where}</Text>
-      </Row>
-      <Row>
-        <Ionicons name="cash-outline" size={16} color={colors.muted} />
-        <Text variant="muted">
-          {isTutor ? `You earn ${peso(takeHome(b))}${b.fee_on_top === false ? ` (after PASA’s ${peso(b.fee)} commission)` : ''}` : `${peso(paidTotal(b))} total`}
-        </Text>
-      </Row>
+      <Line icon="time-outline" text={`${dateTime(b.starts_at)} · ${b.duration_min} min`} />
+      <Line icon="videocam-outline" text={where} />
+      <Line
+        icon="cash-outline"
+        text={isTutor ? `You earn ${peso(takeHome(b))}${b.fee_on_top === false ? ` (after PASA’s ${peso(b.fee)} commission)` : ''}` : `${peso(paidTotal(b))} total`}
+      />
       {!!b.notes && <Text variant="muted">“{b.notes}”</Text>}
-      {delivered && (
-        <Row>
-          <Ionicons name="checkmark-circle" size={16} color={colors.success} />
-          <Text variant="muted">Tutor confirmed the session · {dateTime(b.delivered_at!)}</Text>
-        </Row>
+      {tutorDone && <Line icon="checkmark-circle" color={colors.success} text={`Tutor confirmed the session · ${dateTime(b.delivered_at!)}`} />}
+      {studentDone && <Line icon="checkmark-circle" color={colors.success} text={`Student marked it done · ${dateTime(b.received_at!)}`} />}
+
+      {requested && (
+        <Notice
+          icon="alert-circle-outline"
+          text={
+            isTutor
+              ? `${other?.first_name} asked to cancel. Answer by ${clock(answerBy)}, or it's cancelled and refunded automatically.`
+              : `You asked to cancel. ${other?.first_name} has until ${clock(answerBy)} to answer, or it's cancelled and refunded automatically.`
+          }
+        />
+      )}
+      {startsSoon && <Notice icon="alarm-outline" text={`${started ? 'Happening now' : `Starts in ${Math.ceil(minutesToStart)} min`} · ${where}`} />}
+      {paid && onPasa && !meetOpen && !confirmed && minutesToStart > 15 && (
+        <Text variant="muted">“Meet now” opens here 15 minutes before the session.</Text>
       )}
 
-      {startsSoon && (
-        <View style={{ backgroundColor: colors.warningSoft, borderRadius: 10, padding: 10, flexDirection: 'row', gap: 8 }}>
-          <Ionicons name="alarm-outline" size={18} color={colors.warning} />
-          <Text style={{ color: colors.warning, fontFamily: font.bold, flex: 1 }}>
-            {started ? 'Happening now' : `Starts in ${Math.ceil(minutesToStart)} min`} · {where}
-          </Text>
-        </View>
-      )}
-
-      {online && ['accepted', 'paid'].includes(b.status) && isTutor && !b.meeting_link && (
-        <View style={{ gap: 8 }}>
-          <Field label={`${b.platform} meeting link`} placeholder="https://…" value={link} onChangeText={setLink} autoCapitalize="none" icon="link-outline" />
-          <Button title="Save link" small variant="outline" onPress={saveLink} />
-        </View>
-      )}
-      {online && ['accepted', 'paid'].includes(b.status) && !isTutor && !b.meeting_link && (
-        <Text variant="muted">{b.tutor?.first_name} will add the {b.platform} link before the session.</Text>
-      )}
       <Row style={{ flexWrap: 'wrap' }}>
-        {online && !!b.meeting_link && ['accepted', 'paid'].includes(b.status) && (
-          <Button title={`Join ${b.platform}`} small icon="videocam" onPress={() => Linking.openURL(b.meeting_link)} />
-        )}
+        {meetOpen && onPasa && <Button title="Meet now" small icon="videocam" onPress={() => openMeet(b.meeting_code, isTutor ? 'tutor' : 'student')} />}
+        {paid && !onPasa && <Button title={`Join ${b.platform}`} small icon="videocam" onPress={() => Linking.openURL(b.meeting_link)} />}
+
+        {/* The tutor answers a request */}
         {isTutor && b.status === 'requested' && (
           <>
-            <Button title="Accept" small icon="checkmark" onPress={() => update('accepted')} />
-            <Button title="Decline" small variant="danger" onPress={() => update('declined')} />
+            <Button title="Accept" small icon="checkmark" onPress={() => set({ status: 'accepted' }, 'Accepted. The student was asked to pay.')} />
+            <Button
+              title="Decline"
+              small
+              variant="danger"
+              onPress={async () => {
+                if (await confirm('Decline this request?', `${other?.first_name} will be told you can't make it.`, 'Decline')) set({ status: 'declined' });
+              }}
+            />
           </>
         )}
-        {isTutor && b.status === 'paid' && !delivered && started && (
+        {!isTutor && b.status === 'accepted' && (
+          <Button title="Pay now" small icon="wallet-outline" onPress={() => router.push({ pathname: '/checkout', params: { type: 'booking', id: b.id } })} />
+        )}
+
+        {/* The tutor answers a cancellation request */}
+        {isTutor && requested && (
+          <>
+            <Button
+              title="Accept cancellation"
+              small
+              variant="danger"
+              onPress={async () => {
+                if (await confirm('Accept the cancellation?', `The session is cancelled and ${other?.first_name} is refunded.`, 'Accept')) set({ status: 'cancelled' }, 'Session cancelled');
+              }}
+            />
+            <Button title="Decline cancellation" small variant="outline" onPress={() => set({ cancel_requested_at: null }, 'The session goes ahead')} />
+          </>
+        )}
+        {!isTutor && requested && (
+          <Button title="Withdraw request" small variant="outline" onPress={() => set({ cancel_requested_at: null }, 'Request withdrawn. The session goes ahead.')} />
+        )}
+
+        {/* After the start, both confirm the session took place */}
+        {isTutor && paid && !tutorDone && started && (
           <Button
-            title="Session completed"
+            title="Confirm session complete"
             small
             icon="checkmark-circle-outline"
             onPress={async () => {
-              if (await confirm('Session took place?', 'Only confirm after you tutored the student. They’ll be asked to confirm and pay, and they can’t cancel after this.', 'Yes, completed')) confirmSession();
+              if (await confirm('Session took place?', 'Only confirm after you tutored the student. Neither of you can cancel after this.', 'Yes, completed'))
+                set({ delivered_at: NOW() }, studentDone ? 'Session completed. Your pay is in your wallet.' : 'Confirmed. The student was asked to confirm too.');
             }}
           />
         )}
-        {!isTutor && b.status === 'paid' && delivered && other && (
+        {!isTutor && paid && !studentDone && started && (
+          <Button
+            title="Session done"
+            small
+            icon="checkmark-done"
+            onPress={async () => {
+              if (await confirm('Mark the session as done?', `${peso(takeHome(b))} is released to ${other?.first_name} once you both confirm. You can't cancel after this.`, 'Yes, done'))
+                set({ received_at: NOW() }, tutorDone ? 'Session completed. Thanks!' : 'Marked as done. The tutor was asked to confirm too.');
+            }}
+          />
+        )}
+        {!isTutor && paid && !requested && !confirmed && (
+          <Button title="Extend +30 min" small variant="outline" onPress={() => router.push({ pathname: '/checkout', params: { type: 'extend', id: b.id } })} />
+        )}
+        {!isTutor && paid && confirmed && other && (
           <Button
             title="Report a problem"
             small
@@ -227,23 +282,6 @@ function BookingCard({ booking: b, me, reviewed, onChange }: { booking: Booking;
             icon="flag-outline"
             onPress={() => router.push({ pathname: '/report', params: { type: 'user', id: other.id } })}
           />
-        )}
-        {!isTutor && b.status === 'accepted' && (
-          <Button title="Pay now" small icon="wallet-outline" onPress={() => router.push({ pathname: '/checkout', params: { type: 'booking', id: b.id } })} />
-        )}
-        {!isTutor && b.status === 'paid' && (
-          <>
-            <Button
-              title="Session done"
-              small
-              icon="checkmark-done"
-              onPress={async () => {
-                const early = started ? '' : "The session hasn't started yet. ";
-                if (await confirm('Mark session as done?', `${early}${peso(takeHome(b))} will be released to ${other?.first_name}.`, 'Yes, done')) update('completed');
-              }}
-            />
-            <Button title="Extend +30 min" small variant="outline" onPress={() => router.push({ pathname: '/checkout', params: { type: 'extend', id: b.id } })} />
-          </>
         )}
         {b.status === 'completed' && !reviewed && other && (
           <Button
@@ -258,7 +296,29 @@ function BookingCard({ booking: b, me, reviewed, onChange }: { booking: Booking;
         {other && ['requested', 'accepted', 'paid'].includes(b.status) && (
           <Button title="Message" small variant="outline" icon="chatbubble-outline" onPress={() => openChat(other.id)} />
         )}
-        {canCancel && <Button title="Cancel" small variant="ghost" onPress={cancel} />}
+
+        {/* Cancelling: the student cancels until they pay, then can only ask; the tutor can cancel until it's confirmed */}
+        {!isTutor && ['requested', 'accepted'].includes(b.status) && <Button title="Cancel" small variant="ghost" onPress={cancelDirect} />}
+        {!isTutor && paid && !requested && !confirmed && minutesToStart > CANCEL_CUTOFF_MIN && (
+          <Button
+            title="Request cancellation"
+            small
+            variant="ghost"
+            onPress={async () => {
+              if (
+                await confirm(
+                  'Ask to cancel?',
+                  `${other?.first_name} has ${SESSION_CANCEL_ANSWER_MIN} minutes to accept or decline. If they don't answer, it's cancelled and you're refunded.`,
+                  'Request cancellation',
+                )
+              )
+                set({ cancel_requested_at: NOW() }, 'Cancellation requested');
+            }}
+          />
+        )}
+        {isTutor && ['accepted', 'paid'].includes(b.status) && !requested && !confirmed && (
+          <Button title="Cancel session" small variant="ghost" onPress={cancelDirect} />
+        )}
       </Row>
     </Card>
   );
@@ -267,23 +327,27 @@ function BookingCard({ booking: b, me, reviewed, onChange }: { booking: Booking;
 function OrderCard({ order: o, me, reviewed, onChange }: { order: Order; me: Profile; reviewed: boolean; onChange: () => void }) {
   const isSeller = o.seller_id === me.id;
   const other = isSeller ? o.buyer : o.seller;
+  const open = o.status === 'paid';
+  const accepted = !!o.accepted_at;
   const delivered = !!o.delivered_at;
-  const status = o.status === 'paid' && delivered ? { label: isSeller ? 'Delivered · waiting for buyer' : 'Delivered · confirm you got it', tone: 'blue' as const } : ORDER_STATUS[o.status];
+  const received = !!o.received_at;
+  const handedOver = delivered || received;
+  const requested = open && !!o.cancel_requested_at;
+  const answerBy = requested ? new Date(o.cancel_requested_at!).getTime() + ORDER_CANCEL_ANSWER_MIN * 60000 : 0;
 
-  const confirmDelivery = async () => {
-    const { error } = await supabase.from('orders').update({ delivered_at: new Date().toISOString() }).eq('id', o.id);
-    if (error) return notify('Could not confirm', error.message);
-    toast('Delivery confirmed. The buyer was asked to confirm they received it.');
-    onChange();
-  };
+  const status = !open
+    ? ORDER_STATUS[o.status]
+    : requested
+      ? { label: 'Cancellation requested', tone: 'yellow' as const }
+      : !accepted
+        ? { label: isSeller ? 'New order · accept or decline' : 'Paid · waiting for seller', tone: 'yellow' as const }
+        : delivered && !received
+          ? { label: isSeller ? 'Delivered · waiting for buyer' : 'Delivered · confirm you got it', tone: 'blue' as const }
+          : received && !delivered
+            ? { label: isSeller ? 'Buyer got it · your turn' : 'Received · waiting for seller', tone: 'blue' as const }
+            : ORDER_STATUS.paid;
 
-  const update = async (status: Order['status']) => {
-    const { error } = await supabase.from('orders').update({ status }).eq('id', o.id);
-    if (error) return notify('Something went wrong', error.message);
-    if (status === 'completed') await setPaymentStatus(o.id, 'released');
-    if (status === 'cancelled') await setPaymentStatus(o.id, 'refunded');
-    onChange();
-  };
+  const set = (values: Record<string, unknown>, done = '') => step('orders', o.id, values, done, onChange);
 
   return (
     <Card style={{ gap: 10 }}>
@@ -295,40 +359,80 @@ function OrderCard({ order: o, me, reviewed, onChange }: { order: Order; me: Pro
         {o.listing?.title}
       </Text>
       <Person label={isSeller ? 'Buyer:' : 'Seller:'} person={other} />
-      <Row>
-        <Ionicons name="cube-outline" size={16} color={colors.muted} />
-        <Text variant="muted">Delivery by arrangement in chat</Text>
-      </Row>
-      {delivered && (
-        <Row>
-          <Ionicons name="checkmark-circle" size={16} color={colors.success} />
-          <Text variant="muted">Seller confirmed delivery · {dateTime(o.delivered_at!)}</Text>
-        </Row>
+      <Line icon="chatbubbles-outline" text="Coordinate the handover via chat" />
+      <Line
+        icon="cash-outline"
+        text={isSeller ? `You earn ${peso(takeHome(o))}${o.fee_on_top === false ? ` (after PASA’s ${peso(o.fee)} commission)` : ''}` : `${peso(paidTotal(o))} total`}
+      />
+      {accepted && <Line icon="checkmark-circle" color={colors.success} text={`Seller accepted · ${dateTime(o.accepted_at!)}`} />}
+      {delivered && <Line icon="checkmark-circle" color={colors.success} text={`Seller confirmed delivery · ${dateTime(o.delivered_at!)}`} />}
+      {received && <Line icon="checkmark-circle" color={colors.success} text={`Buyer received it · ${dateTime(o.received_at!)}`} />}
+
+      {requested && (
+        <Notice
+          icon="alert-circle-outline"
+          text={
+            isSeller
+              ? `${other?.first_name} asked to cancel. Answer by ${clock(answerBy)}, or it's cancelled and refunded automatically.`
+              : `You asked to cancel. ${other?.first_name} has until ${clock(answerBy)} to answer, or it's cancelled and refunded automatically.`
+          }
+        />
       )}
-      <Row>
-        <Ionicons name="cash-outline" size={16} color={colors.muted} />
-        <Text variant="muted">
-          {isSeller ? `You earn ${peso(takeHome(o))}${o.fee_on_top === false ? ` (after PASA’s ${peso(o.fee)} commission)` : ''}` : `${peso(paidTotal(o))} total`}
-        </Text>
-      </Row>
+
       <Row style={{ flexWrap: 'wrap' }}>
-        {!isSeller && o.status === 'paid' && (
-          <Button
-            title="I received it"
-            small
-            icon="checkmark-done"
-            onPress={async () => {
-              if (await confirm('Got the item?', `${peso(takeHome(o))} will be released to ${other?.first_name}.`, 'Yes, received')) update('completed');
-            }}
-          />
+        {/* The seller accepts or declines a new order */}
+        {isSeller && open && !accepted && !handedOver && (
+          <>
+            <Button title="Accept order" small icon="checkmark" onPress={() => set({ accepted_at: NOW() }, 'Order accepted. Coordinate the handover via chat.')} />
+            <Button
+              title="Decline"
+              small
+              variant="danger"
+              onPress={async () => {
+                if (await confirm('Decline this order?', `${other?.first_name} is refunded and the item is listed again.`, 'Decline order')) set({ status: 'declined' });
+              }}
+            />
+          </>
         )}
-        {isSeller && o.status === 'paid' && !delivered && (
+
+        {/* The seller answers a cancellation request */}
+        {isSeller && requested && (
+          <>
+            <Button
+              title="Accept cancellation"
+              small
+              variant="danger"
+              onPress={async () => {
+                if (await confirm('Accept the cancellation?', `${other?.first_name} is refunded and the item is listed again.`, 'Accept')) set({ status: 'cancelled' }, 'Order cancelled');
+              }}
+            />
+            <Button title="Decline cancellation" small variant="outline" onPress={() => set({ cancel_requested_at: null }, 'The order goes ahead')} />
+          </>
+        )}
+        {!isSeller && requested && (
+          <Button title="Withdraw request" small variant="outline" onPress={() => set({ cancel_requested_at: null }, 'Request withdrawn. The order goes ahead.')} />
+        )}
+
+        {/* Both confirm the handover */}
+        {isSeller && open && accepted && !delivered && !requested && (
           <Button
             title="Delivery confirmed"
             small
             icon="cube-outline"
             onPress={async () => {
-              if (await confirm('Item handed over?', 'Only confirm after the buyer has the item. They’ll be asked to confirm, and they can’t cancel after this.', 'Yes, delivered')) confirmDelivery();
+              if (await confirm('Item handed over?', 'Only confirm after the buyer has the item. Neither of you can cancel after this.', 'Yes, delivered'))
+                set({ delivered_at: NOW() }, received ? 'Order completed. Your pay is in your wallet.' : 'Delivery confirmed. The buyer was asked to confirm too.');
+            }}
+          />
+        )}
+        {!isSeller && open && accepted && !received && (
+          <Button
+            title="I received it"
+            small
+            icon="checkmark-done"
+            onPress={async () => {
+              if (await confirm('Got the item?', `${peso(takeHome(o))} is released to ${other?.first_name} once you both confirm. You can't cancel after this.`, 'Yes, received'))
+                set({ received_at: NOW() }, delivered ? 'Order completed. Thanks!' : 'Thanks! The seller was asked to confirm too.');
             }}
           />
         )}
@@ -340,10 +444,8 @@ function OrderCard({ order: o, me, reviewed, onChange }: { order: Order; me: Pro
             onPress={() => router.push({ pathname: '/review', params: { refType: 'order', refId: o.id, userId: other.id, role: isSeller ? 'buyer' : 'seller' } })}
           />
         )}
-        {other && o.status !== 'cancelled' && (
-          <Button title="Message" small variant="outline" icon="chatbubble-outline" onPress={() => openChat(other.id)} />
-        )}
-        {!isSeller && o.status === 'paid' && delivered && other && (
+        {other && open && <Button title="Message" small variant="outline" icon="chatbubble-outline" onPress={() => openChat(other.id)} />}
+        {!isSeller && open && handedOver && other && (
           <Button
             title="Report a problem"
             small
@@ -352,13 +454,42 @@ function OrderCard({ order: o, me, reviewed, onChange }: { order: Order; me: Pro
             onPress={() => router.push({ pathname: '/report', params: { type: 'user', id: other.id } })}
           />
         )}
-        {o.status === 'paid' && !delivered && (
+
+        {/* Cancelling: the buyer cancels until the seller accepts, then can only ask; the seller can cancel until the handover */}
+        {!isSeller && open && !accepted && !handedOver && (
           <Button
-            title="Cancel"
+            title="Cancel order"
             small
             variant="ghost"
             onPress={async () => {
-              if (await confirm('Cancel this order?', 'The payment will be refunded and the item relisted.', 'Cancel order')) update('cancelled');
+              if (await confirm('Cancel this order?', 'Your payment is refunded and the item is listed again.', 'Cancel order')) set({ status: 'cancelled' }, 'Order cancelled');
+            }}
+          />
+        )}
+        {!isSeller && open && accepted && !handedOver && !requested && (
+          <Button
+            title="Request cancellation"
+            small
+            variant="ghost"
+            onPress={async () => {
+              if (
+                await confirm(
+                  'Ask to cancel?',
+                  `${other?.first_name} has ${ORDER_CANCEL_ANSWER_MIN / 60} hour to accept or decline. If they don't answer, it's cancelled and you're refunded.`,
+                  'Request cancellation',
+                )
+              )
+                set({ cancel_requested_at: NOW() }, 'Cancellation requested');
+            }}
+          />
+        )}
+        {isSeller && open && accepted && !handedOver && !requested && (
+          <Button
+            title="Cancel order"
+            small
+            variant="ghost"
+            onPress={async () => {
+              if (await confirm('Cancel this order?', `${other?.first_name} is refunded and the item is listed again.`, 'Cancel order')) set({ status: 'cancelled' }, 'Order cancelled');
             }}
           />
         )}

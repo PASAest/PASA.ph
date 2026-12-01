@@ -16,7 +16,7 @@ import { colors, font, space } from '@/theme';
 
 type Tab = 'students' | 'tutors' | 'listings';
 
-// /admin/approvals · Verify students (ID + COR), approve tutors (+ CV), approve listings with photos or flagged words
+// /admin/approvals · Verify students (ID or COR), approve tutors (+ CV), approve every new listing (flagged words are highlighted)
 export default function Approvals() {
   const [tab, setTab] = useState<Tab>('students');
   const [students, setStudents] = useState<Profile[] | null>(null);
@@ -37,7 +37,8 @@ export default function Approvals() {
     setTutors((t.data as Profile[]) ?? []);
     setListings((l.data as Listing[]) ?? []);
   };
-  useFocusLoad(load);
+  // New sign-ups, tutor applications and listings show up without a reload.
+  useFocusLoad(load, [], ['listings', 'profiles']);
 
   const review = async (table: 'profiles' | 'listings', id: string, values: Record<string, unknown>) => {
     const { error } = await supabase.from(table).update(values).eq('id', id);
@@ -54,8 +55,8 @@ export default function Approvals() {
 
   const docLinks = (p: Profile, withCv = false) => (
     <Row style={{ flexWrap: 'wrap' }} gap={8}>
-      <DocLink label="School ID" url={p.id_doc_path ? docs[p.id_doc_path] : undefined} />
-      <DocLink label="COR" url={p.cor_doc_path ? docs[p.cor_doc_path] : undefined} />
+      {(!!p.id_doc_path || !p.cor_doc_path) && <DocLink label="School ID" url={p.id_doc_path ? docs[p.id_doc_path] : undefined} />}
+      {!!p.cor_doc_path && <DocLink label="COR" url={docs[p.cor_doc_path]} />}
       {withCv && <DocLink label="CV" url={p.cv_doc_path ? docs[p.cv_doc_path] : undefined} />}
     </Row>
   );
@@ -76,7 +77,7 @@ export default function Approvals() {
             <Card key={p.id} style={{ gap: space(3) }}>
               <PersonHeader p={p} />
               {docLinks(p)}
-              <DocPreviews urls={[p.id_doc_path, p.cor_doc_path].map((x) => (x ? docs[x] : undefined))} />
+              <DocPreviews urls={[p.id_doc_path, p.cor_doc_path].filter(Boolean).map((x) => docs[x!])} />
               <Row style={{ flexWrap: 'wrap' }}>
                 <Button title="Verify student" small icon="checkmark" onPress={() => review('profiles', p.id, { verification_status: 'verified', rejection_note: '' })} />
                 <Button
@@ -109,7 +110,7 @@ export default function Approvals() {
               </Text>
               {!!p.tutor_about && <Text variant="muted">{p.tutor_about}</Text>}
               {docLinks(p, true)}
-              {p.verification_status !== 'verified' && <Text style={{ color: colors.warning }}>⚠ Not a verified student yet. Verify their ID and COR first.</Text>}
+              {p.verification_status !== 'verified' && <Text style={{ color: colors.warning }}>⚠ Not a verified student yet. Verify their ID or COR first.</Text>}
               <Row style={{ flexWrap: 'wrap' }}>
                 <Button title="Approve tutor" small icon="checkmark" onPress={() => review('profiles', p.id, { tutor_status: 'approved', is_tutor: true, rejection_note: '' })} />
                 <Button

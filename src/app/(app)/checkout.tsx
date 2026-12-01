@@ -7,17 +7,16 @@ import { Screen } from '@/components/Screen';
 import { Button, Card, DemoBanner, Divider, Loading, Row, Text } from '@/components/ui';
 import { notify } from '@/lib/actions';
 import { requireVerified, useMe } from '@/lib/auth';
-import { dateTime, daysFromNow, extendFrom, fullName, isPlus, peso, referenceNo, takeHome } from '@/lib/format';
-import { PLUS_PLANS, serviceFee, useSettings } from '@/lib/settings';
+import { dateTime, extendFrom, fullName, isPlus, peso, referenceNo, takeHome } from '@/lib/format';
+import { pct, plusRate, PLUS_PLANS, serviceFee, useSettings } from '@/lib/settings';
 import { supabase } from '@/lib/supabase';
 import type { Booking, Listing } from '@/lib/types';
 import { colors, font, radius } from '@/theme';
 
 type Params = {
-  type: 'booking' | 'extend' | 'order' | 'boost' | 'plus';
+  type: 'booking' | 'extend' | 'order' | 'plus';
   id?: string;
   listingId?: string;
-  target?: 'post' | 'listing';
   months?: string;
 };
 
@@ -26,13 +25,13 @@ type Summary = {
   subtitle: string;
   lines: { label: string; amount: number }[];
   fee: number;
-  /** What the tutor/seller receives; null when the money goes to PASA (boost, Plus). */
+  /** What the tutor/seller receives; null when the money goes to PASA (Plus). */
   payeeAmount: number | null;
   payeeId: string | null;
-  refType: 'booking' | 'order' | 'boost' | 'plus';
+  refType: 'booking' | 'order' | 'plus';
 };
 
-// 3.7 · Checkout with dummy GCash / Maya payment
+// 3.7 · Checkout with dummy GCash / Maya / QR Ph payment
 export default function Checkout() {
   const params = useLocalSearchParams<Params>();
   const { me, refreshProfile } = useMe();
@@ -60,7 +59,7 @@ export default function Checkout() {
         if (!booking) return null;
         return {
           title: `${booking.subject} with ${fullName(booking.tutor)}`,
-          subtitle: `${dateTime(booking.starts_at)} · ${booking.mode === 'online' ? `Online via ${booking.platform}` : booking.location}`,
+          subtitle: `${dateTime(booking.starts_at)} · Online on PASA`,
           lines: [
             { label: `Tutor fee (${booking.duration_min / 60} hr)`, amount: booking.amount },
             ...(booking.fee_on_top === false ? [] : [{ label: 'PASA service fee', amount: booking.fee }]),
@@ -74,7 +73,7 @@ export default function Checkout() {
       case 'extend': {
         if (!booking) return null;
         const extra = extendBy;
-        const fee = serviceFee(extra, settings, booking.tutor);
+        const fee = serviceFee(extra, settings, 'tutor', booking.tutor);
         const onTop = booking.fee_on_top !== false;
         return {
           title: `Extend ${booking.subject} by 30 minutes`,
@@ -89,10 +88,10 @@ export default function Checkout() {
       case 'order': {
         if (!listing) return null;
         const amount = listing.price;
-        const fee = serviceFee(amount, settings, listing.seller);
+        const fee = serviceFee(amount, settings, 'seller', listing.seller);
         return {
           title: listing.title,
-          subtitle: `Buy from ${fullName(listing.seller)} · delivery by arrangement`,
+          subtitle: `Buy from ${fullName(listing.seller)} · coordinate the handover via chat`,
           lines: [{ label: 'Item price', amount }],
           fee,
           payeeAmount: amount - fee,
@@ -100,21 +99,11 @@ export default function Checkout() {
           refType: 'order',
         };
       }
-      case 'boost':
-        return {
-          title: `Boost your ${params.target}`,
-          subtitle: `Stays at the top for ${settings.boost_days} days`,
-          lines: [{ label: 'Boost', amount: settings.boost_price }],
-          fee: 0,
-          payeeAmount: null,
-          payeeId: null,
-          refType: 'boost',
-        };
       case 'plus': {
         const plan = PLUS_PLANS.find((p) => String(p.months) === params.months) ?? PLUS_PLANS[0];
         return {
           title: `PASA Plus · ${plan.label}`,
-          subtitle: `${settings.plus_boosts * plan.months} boosts, ${settings.plus_discount}% lower commission, Plus badge`,
+          subtitle: `${settings.plus_boosts * plan.months} boosts, ${settings.plus_discount_pct}% lower commission (${pct(plusRate(settings, 'tutor'))} tutoring, ${pct(plusRate(settings, 'seller'))} items), Plus badge`,
           lines: [{ label: 'Subscription', amount: settings[plan.key] }],
           fee: 0,
           payeeAmount: null,
@@ -163,12 +152,6 @@ export default function Checkout() {
           .single();
         if (error) throw error;
         refId = data.id;
-      } else if (params.type === 'boost') {
-        const { error } = await supabase
-          .from(params.target === 'post' ? 'posts' : 'listings')
-          .update({ boosted_until: daysFromNow(settings.boost_days) })
-          .eq('id', params.id);
-        if (error) throw error;
       } else if (params.type === 'plus') {
         const plan = PLUS_PLANS.find((p) => String(p.months) === params.months) ?? PLUS_PLANS[0];
         // Extend from the current end date if already a member.
@@ -204,7 +187,7 @@ export default function Checkout() {
   const done = (success: boolean) => {
     setPaying(false);
     if (!success) return;
-    if (params.type === 'boost' || params.type === 'plus') router.back();
+    if (params.type === 'plus') router.back();
     else router.replace('/activity');
   };
 
@@ -267,7 +250,7 @@ export default function Checkout() {
         <Row style={{ alignItems: 'flex-start' }}>
           <Ionicons name="shield-checkmark" size={18} color={colors.success} />
           <Text variant="muted" style={{ flex: 1 }}>
-            PASA holds your payment and releases it to the {summary.refType === 'booking' ? 'tutor' : 'seller'}'s wallet once you confirm the session happened or you received the item.
+            PASA holds your payment and releases it to the {summary.refType === 'booking' ? 'tutor' : 'seller'}'s wallet once you both confirm the {summary.refType === 'booking' ? 'session' : 'handover'}.{summary.refType === 'order' ? ' The seller accepts or declines the order first; if they decline, you get it back.' : ''}
           </Text>
         </Row>
       )}

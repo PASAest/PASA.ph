@@ -5,15 +5,15 @@ import { Pressable, View } from 'react-native';
 import { Logo } from '@/components/Logo';
 import { Screen } from '@/components/Screen';
 import { Button, Card, Row, Text, type IconName } from '@/components/ui';
-import { confirm, notify } from '@/lib/actions';
+import { notify } from '@/lib/actions';
 import { useMe } from '@/lib/auth';
 import { daysFromNow, isPlus, peso, shortDate } from '@/lib/format';
-import { PLUS_PLANS, useSettings } from '@/lib/settings';
+import { baseRate, pct, plusRate, PLUS_PLANS, useSettings } from '@/lib/settings';
 import { supabase } from '@/lib/supabase';
 import { toast } from '@/lib/toast';
 import { colors, font, radius } from '@/theme';
 
-// 3.10 · Boost a post/listing, or subscribe to PASA Plus (1-month free trial, then 1/3/6/12-month plans)
+// 3.10 · Boost a post/listing (a PASA Plus perk), or subscribe to PASA Plus (1/3/6/12-month plans)
 export default function Plus() {
   const { boost, id } = useLocalSearchParams<{ boost?: 'post' | 'listing'; id?: string }>();
   const { me, refreshProfile } = useMe();
@@ -25,13 +25,15 @@ export default function Plus() {
 
   const perks: { icon: IconName; text: string }[] = [
     { icon: 'flash-outline', text: `${settings.plus_boosts} boosts every month for your posts and listings` },
-    { icon: 'pricetag-outline', text: `Your PASA commission drops by ${settings.plus_discount} points (${settings.commission_rate}% → ${Math.max(0, settings.commission_rate - settings.plus_discount)}%)` },
+    {
+      icon: 'pricetag-outline',
+      text: `${settings.plus_discount_pct}% lower commission: ${pct(baseRate(settings, 'tutor'))} → ${pct(plusRate(settings, 'tutor'))} on tutoring, ${pct(baseRate(settings, 'seller'))} → ${pct(plusRate(settings, 'seller'))} on items`,
+    },
     { icon: 'star-outline', text: 'PASA Plus badge on your profile' },
   ];
 
   const boostNow = async () => {
-    if (!boost || !id) return;
-    if (!freeBoost) return router.push({ pathname: '/checkout', params: { type: 'boost', target: boost, id } });
+    if (!boost || !id || !freeBoost) return;
     setBusy(true);
     const [{ error }] = await Promise.all([
       supabase.from(boost === 'post' ? 'posts' : 'listings').update({ boosted_until: daysFromNow(settings.boost_days) }).eq('id', id),
@@ -44,19 +46,6 @@ export default function Plus() {
     router.back();
   };
 
-  const startTrial = async () => {
-    if (!(await confirm('Start your free month?', `You get PASA Plus free for 1 month, including ${settings.plus_boosts} boosts. No payment needed.`, 'Start trial'))) return;
-    setBusy(true);
-    const { error } = await supabase
-      .from('profiles')
-      .update({ plus_until: daysFromNow(30), plus_trial_used: true, plus_boosts_left: settings.plus_boosts })
-      .eq('id', me.id);
-    setBusy(false);
-    if (error) return notify('Could not start trial', error.message);
-    await refreshProfile();
-    toast('Welcome to PASA Plus! Your free month has started.');
-  };
-
   return (
     <Screen back title={boost ? 'Boost' : 'PASA Plus'}>
       {boost && (
@@ -66,13 +55,16 @@ export default function Plus() {
             <Text variant="title" style={{ flex: 1 }}>
               Boost this {boost}
             </Text>
-            <Text style={{ fontFamily: font.black, fontSize: 18 }}>{freeBoost ? 'FREE' : peso(settings.boost_price)}</Text>
           </Row>
           <Text variant="muted">
-            Pinned at the top of {boost === 'post' ? 'the Home feed' : 'Assets'} for {settings.boost_days} days.
-            {freeBoost ? ` Uses 1 of your ${me.plus_boosts_left} Plus boosts.` : ''}
+            Pinned at the top of {boost === 'post' ? 'the Home feed' : 'Assets'} for {settings.boost_days} days.{' '}
+            {freeBoost
+              ? `Uses 1 of your ${me.plus_boosts_left} Plus boosts.`
+              : plus
+                ? "You've used all your boosts. You get more when you extend your membership."
+                : `Boosts are a PASA Plus perk. Join below to get ${settings.plus_boosts} boosts every month.`}
           </Text>
-          <Button title={freeBoost ? 'Use a Plus boost' : `Boost for ${peso(settings.boost_price)}`} icon="flash" onPress={boostNow} loading={busy} />
+          {freeBoost && <Button title="Use a Plus boost" icon="flash" onPress={boostNow} loading={busy} />}
         </Card>
       )}
 
@@ -93,14 +85,6 @@ export default function Plus() {
           </Text>
         )}
       </Card>
-
-      {!plus && !me.plus_trial_used && (
-        <Card style={{ gap: 8, backgroundColor: colors.successSoft, borderColor: colors.successSoft }}>
-          <Text variant="title">Try it free for 1 month</Text>
-          <Text variant="muted">All Plus perks including {settings.plus_boosts} boosts. No payment needed.</Text>
-          <Button title="Start free trial" icon="gift-outline" onPress={startTrial} loading={busy} />
-        </Card>
-      )}
 
       <Text variant="label">{plus ? 'Extend your membership' : 'Choose a plan'}</Text>
       {PLUS_PLANS.map((p) => {

@@ -50,7 +50,7 @@ export default function Legal() {
       </View>
 
       <View style={[section, { marginTop: 36 }]}>
-        {termsSections(settings.commission_rate).map(([title, body], i) => (
+        {termsSections(settings).map(([title, body], i) => (
           <View
             key={title}
             style={{ flexDirection: wide ? 'row' : 'column', gap: wide ? 28 : 8, paddingVertical: 24, borderTopWidth: 1, borderTopColor: P.rule }}

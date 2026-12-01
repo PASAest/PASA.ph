@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useState } from 'react';
 import { View } from 'react-native';
-import { METHODS, type PayMethod } from '@/components/FakeWallet';
+import { METHODS, methodLabel, type PayMethod } from '@/components/FakeWallet';
 import { Screen } from '@/components/Screen';
 import { SelectField } from '@/components/SelectField';
 import { WalletLock } from '@/components/WalletLock';
@@ -30,7 +30,7 @@ type Earning = {
 /** What the tutor/seller earns from one payment (older payments didn't store it, so estimate). */
 const earned = (p: Earning) => p.payee_amount ?? p.amount - p.fee;
 
-// Tutor's / seller's wallet: earnings released by PASA, pending payments, and withdrawals to GCash, Maya or Online Banking (demo).
+// Tutor's / seller's wallet: earnings released by PASA, pending payments, and withdrawals to GCash, Maya or QR Ph (demo).
 // Opens only after the wallet PIN.
 export default function Wallet() {
   return <WalletLock>{(changePin) => <WalletContent changePin={changePin} />}</WalletLock>;
@@ -44,7 +44,7 @@ function WalletContent({ changePin }: { changePin: () => void }) {
   const [method, setMethod] = useState<PayMethod>('gcash');
   const [bank, setBank] = useState<string | null>(null);
   const [form, setForm] = useState({ amount: '', name: `${me.first_name} ${me.last_name}`, number: '' });
-  const banking = method === 'online_banking';
+  const banking = method === 'qrph'; // QR Ph sends to a bank or e-wallet account
   const [saving, setSaving] = useState(false);
 
   const load = async () => {
@@ -73,8 +73,8 @@ function WalletContent({ changePin }: { changePin: () => void }) {
     if (amount > available) return notify('Not enough balance', `You can withdraw up to ${peso(available)}.`);
     const number = form.number.replace(/[\s-]/g, '');
     if (banking) {
-      if (!bank) return notify('Choose your bank');
-      if (!form.name.trim() || !/^\d{8,20}$/.test(number)) return notify('Check your account', 'Enter the account name and your bank account number (digits only).');
+      if (!bank) return notify('Choose your bank or e-wallet');
+      if (!form.name.trim() || !/^\d{8,20}$/.test(number)) return notify('Check your account', 'Enter the account name and your account number (digits only).');
     } else if (!form.name.trim() || !/^09\d{9}$/.test(number)) {
       return notify('Check your account', `Enter the name and 11-digit mobile number on your ${METHODS[method].label} account.`);
     }
@@ -101,7 +101,7 @@ function WalletContent({ changePin }: { changePin: () => void }) {
         </Text>
       </Card>
       {!withdrawing ? (
-        <Button title="Withdraw to GCash, Maya or a bank" icon="arrow-up-circle-outline" onPress={() => setWithdrawing(true)} disabled={available < 100} />
+        <Button title="Withdraw to GCash, Maya or QR Ph" icon="arrow-up-circle-outline" onPress={() => setWithdrawing(true)} disabled={available < 100} />
       ) : (
         <Card style={{ gap: space(3) }}>
           <Text variant="title">Withdraw</Text>
@@ -109,16 +109,16 @@ function WalletContent({ changePin }: { changePin: () => void }) {
             label="Send to"
             value={method}
             onChange={setMethod}
-            options={(Object.keys(METHODS) as PayMethod[]).map((m) => ({ value: m, label: METHODS[m].label, icon: (m === 'online_banking' ? 'business-outline' : 'wallet-outline') as 'wallet-outline' }))}
+            options={(Object.keys(METHODS) as PayMethod[]).map((m) => ({ value: m, label: METHODS[m].label, icon: (m === 'qrph' ? 'qr-code-outline' : 'wallet-outline') as 'wallet-outline' }))}
           />
           {banking && (
-            <SelectField label="Bank" icon="business-outline" placeholder="Choose your bank" searchable value={bank} onChange={setBank} options={BANKS.map((b) => ({ value: b, label: b }))} />
+            <SelectField label="Bank or e-wallet (QR Ph)" icon="business-outline" placeholder="Choose where to send it" searchable value={bank} onChange={setBank} options={BANKS.map((b) => ({ value: b, label: b }))} />
           )}
           <Field label="Amount" placeholder={`Up to ${peso(available)}`} value={form.amount} onChangeText={(v) => setForm((f) => ({ ...f, amount: v.replace(/\D/g, '') }))} keyboardType="number-pad" icon="cash-outline" />
           <Field label="Account name" value={form.name} onChangeText={(v) => setForm((f) => ({ ...f, name: v }))} />
           <Field
             label={banking ? 'Account number' : 'Mobile number'}
-            placeholder={banking ? 'Your bank account number' : '09XX XXX XXXX'}
+            placeholder={banking ? 'Your account number' : '09XX XXX XXXX'}
             value={form.number}
             onChangeText={(v) => setForm((f) => ({ ...f, number: v }))}
             keyboardType={banking ? 'number-pad' : 'phone-pad'}
@@ -131,7 +131,7 @@ function WalletContent({ changePin }: { changePin: () => void }) {
       )}
       <Button title="Change wallet PIN" icon="lock-closed-outline" variant="ghost" small onPress={changePin} />
       <Text variant="muted" style={{ fontSize: 12.5 }}>
-        Money from a session or sale is "pending" until the student confirms the session or the buyer confirms they got the item. Then it moves to your balance.
+        Money from a session or sale is "pending" until both of you confirm the session or the handover. Then it moves to your balance.
       </Text>
 
       {payouts.length > 0 && (
@@ -142,7 +142,7 @@ function WalletContent({ changePin }: { changePin: () => void }) {
               <Ionicons name="arrow-up-circle" size={26} color={colors.primary} />
               <View style={{ flex: 1 }}>
                 <Text style={{ fontFamily: font.bold }}>
-                  {peso(p.amount)} to {p.bank ? `${p.bank} · ` : ''}{METHODS[p.method].label}
+                  {peso(p.amount)} to {p.bank ? `${p.bank} · ` : ''}{methodLabel(p.method)}
                 </Text>
                 <Text variant="muted">{dateTime(p.created_at)}</Text>
               </View>

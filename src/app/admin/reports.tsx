@@ -5,7 +5,7 @@ import { AdminPage } from '@/components/admin/AdminShell';
 import { Badge, Button, Card, Empty, Loading, Row, Text } from '@/components/ui';
 import { FilterDropdown, type FilterOption } from '@/components/FilterDropdown';
 import { confirm, notify } from '@/lib/actions';
-import { ask, banUser } from '@/lib/admin';
+import { ask, banUser, nextWarningNote, warnUser, WARNING_LIMIT } from '@/lib/admin';
 import { useAuth } from '@/lib/auth';
 import { dateTime, fullName } from '@/lib/format';
 import { supabase } from '@/lib/supabase';
@@ -39,6 +39,7 @@ export default function Reports() {
   const [filter, setFilter] = useState<Status | 'all'>('open');
   const [reports, setReports] = useState<Report[] | null>(null);
   const [targets, setTargets] = useState<Record<string, Target>>({});
+  const [warnings, setWarnings] = useState<Record<string, number>>({});
 
   const load = async () => {
     let q = supabase.from('reports').select('*, reporter:profiles!reports_reporter_id_fkey(*)').order('created_at', { ascending: false }).limit(200);
@@ -67,6 +68,12 @@ export default function Reports() {
         map[r.id] = { summary: 'Chat message (private, not visible to admins)', ownerId: null, ownerName: '', href: null, exists: false };
       }
     }
+    // Warnings so far for everyone reported, so the admin knows how close they are to a restriction.
+    const owners = [...new Set(Object.values(map).map((t) => t.ownerId).filter((x): x is string => !!x))];
+    const { data: w } = owners.length ? await supabase.from('warnings').select('user_id').in('user_id', owners) : { data: [] };
+    const counts: Record<string, number> = {};
+    for (const row of w ?? []) counts[row.user_id] = (counts[row.user_id] ?? 0) + 1;
+    setWarnings(counts);
     setTargets(map);
     setReports(list);
   };
@@ -85,6 +92,15 @@ export default function Reports() {
     await setStatus(r.id, 'resolved');
   };
 
+  const warn = async (r: Report, t: Target) => {
+    if (!t.ownerId || !session) return;
+    const reason = await ask(`Warn ${t.ownerName}? ${nextWarningNote(warnings[t.ownerId] ?? 0)}\n\nReason:`, r.reason);
+    if (reason == null) return;
+    const { error } = await warnUser(t.ownerId, reason, session.user.id, r.id);
+    if (error) return notify('Could not warn', error.message);
+    await setStatus(r.id, 'resolved');
+  };
+
   const ban = async (r: Report, t: Target) => {
     if (!t.ownerId || !session) return;
     const reason = await ask(`Ban ${t.ownerName}? Reason:`, r.reason);
@@ -95,7 +111,7 @@ export default function Reports() {
   };
 
   return (
-    <AdminPage title="Reports" subtitle="Things students flagged. Remove content, ban the person, or dismiss.">
+    <AdminPage title="Reports" subtitle="Things students flagged. Remove content, warn or ban the person, or dismiss.">
       <Row>
         <FilterDropdown title="Status" value={filter} onChange={setFilter} options={FILTERS} />
       </Row>
@@ -123,11 +139,20 @@ export default function Reports() {
                   {t?.ownerName && r.target_type !== 'user' ? ` by ${t.ownerName}` : ''}
                 </Text>
                 <Text style={!t?.exists ? { color: colors.muted } : undefined}>{t?.summary}</Text>
+                {!!t?.ownerId && (
+                  <Text variant="muted" style={{ fontSize: 12, marginTop: 4 }}>
+                    {t.ownerName.split(' ')[0]} has {warnings[t.ownerId] ?? 0} of {WARNING_LIMIT} warnings
+                    {(warnings[t.ownerId] ?? 0) >= WARNING_LIMIT ? '. The next one restricts them for 7 days.' : '.'}
+                  </Text>
+                )}
               </View>
               <Row style={{ flexWrap: 'wrap' }}>
                 {t?.href && <Button title="View" small variant="outline" icon="open-outline" onPress={() => router.push(t.href!)} />}
                 {r.status === 'open' && t?.exists && (r.target_type === 'post' || r.target_type === 'listing') && (
                   <Button title={`Remove ${r.target_type}`} small variant="danger" icon="trash-outline" onPress={() => removeContent(r)} />
+                )}
+                {r.status === 'open' && t?.ownerId && (
+                  <Button title={`Warn ${t.ownerName.split(' ')[0]}`} small variant="soft" icon="warning-outline" onPress={() => warn(r, t)} />
                 )}
                 {r.status === 'open' && t?.ownerId && (
                   <Button title={`Ban ${t.ownerName.split(' ')[0]}`} small variant="danger" icon="ban-outline" onPress={() => ban(r, t)} />

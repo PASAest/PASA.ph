@@ -3,34 +3,30 @@ import { View } from 'react-native';
 import { AdminPage } from '@/components/admin/AdminShell';
 import { Button, Card, Field, Text } from '@/components/ui';
 import { notify } from '@/lib/actions';
-import { DEFAULT_SETTINGS, useSettings, type AppSettings } from '@/lib/settings';
+import { useSettings, type AppSettings } from '@/lib/settings';
 import { supabase } from '@/lib/supabase';
 import { space } from '@/theme';
 
 type Key = keyof AppSettings;
-const GROUPS: { title: string; note: string; fields: { key: Key; label: string; suffix: string }[] }[] = [
+const GROUPS: { title: string; note: (f: Record<Key, string>) => string; fields: { key: Key; label: string; suffix: string }[] }[] = [
   {
     title: 'Commission and pricing',
-    note: 'The commission is taken out of the tutor’s or seller’s pay; the student or buyer pays the listed price. Tutors set their own rate but can’t go below the minimum.',
+    note: () =>
+      'The commission is taken out of the tutor’s or seller’s pay; the student or buyer pays the listed price. Tutors set their own rate and sellers their own price, but not below the minimum.',
     fields: [
-      { key: 'commission_rate', label: 'Commission (taken from the tutor’s or seller’s pay)', suffix: '%' },
+      { key: 'tutor_commission', label: 'Tutor’s commission', suffix: '%' },
+      { key: 'seller_commission', label: 'Seller’s commission', suffix: '%' },
       { key: 'min_tutor_rate', label: 'Minimum tutor rate', suffix: '₱ / hour' },
-    ],
-  },
-  {
-    title: 'Boosts',
-    note: 'A boost pins a post or listing at the top.',
-    fields: [
-      { key: 'boost_price', label: 'Price per boost', suffix: '₱' },
-      { key: 'boost_days', label: 'Boost length', suffix: 'days' },
+      { key: 'min_asset_price', label: 'Minimum asset price', suffix: '₱' },
     ],
   },
   {
     title: 'PASA Plus',
-    note: 'Members get a lower commission and free boosts each month. New members can try it free for 1 month.',
+    note: (f) => `Members enjoy ${f.plus_discount_pct || 0}% off commission fees and boosted listings to increase their visibility.`,
     fields: [
-      { key: 'plus_discount', label: 'Commission discount', suffix: 'percentage points' },
+      { key: 'plus_discount_pct', label: 'Commission discount', suffix: 'in percentage' },
       { key: 'plus_boosts', label: 'Boosts per month', suffix: 'boosts' },
+      { key: 'boost_days', label: 'Each boost lasts', suffix: 'days' },
       { key: 'plus_price_1m', label: '1 month', suffix: '₱' },
       { key: 'plus_price_3m', label: '3 months', suffix: '₱' },
       { key: 'plus_price_6m', label: '6 months', suffix: '₱' },
@@ -51,12 +47,13 @@ export default function AdminSettings() {
 
   const save = async () => {
     const values: Partial<AppSettings> = {};
-    for (const k of Object.keys(DEFAULT_SETTINGS) as Key[]) {
-      const n = Number(form[k]);
-      if (form[k] === '' || Number.isNaN(n) || n < 0) return notify('Check the numbers', `"${k}" must be 0 or more.`);
-      values[k] = n;
+    for (const f of GROUPS.flatMap((g) => g.fields)) {
+      const n = Number(form[f.key]);
+      if (form[f.key] === '' || Number.isNaN(n) || n < 0) return notify('Check the numbers', `"${f.label}" must be 0 or more.`);
+      values[f.key] = n;
     }
-    if ((values.commission_rate ?? 0) > 50) return notify('Service fee looks too high', 'Use 50% or less.');
+    if ((values.tutor_commission ?? 0) > 50 || (values.seller_commission ?? 0) > 50) return notify('Commission looks too high', 'Use 50% or less.');
+    if ((values.plus_discount_pct ?? 0) > 100) return notify('Check the Plus discount', 'Use 100% or less.');
     setSaving(true);
     const { error } = await supabase.from('app_settings').update({ ...values, updated_at: new Date().toISOString() }).eq('id', 1);
     setSaving(false);
@@ -70,7 +67,7 @@ export default function AdminSettings() {
       {GROUPS.map((g) => (
         <Card key={g.title} style={{ gap: space(3) }}>
           <Text variant="title">{g.title}</Text>
-          <Text variant="muted">{g.note}</Text>
+          <Text variant="muted">{g.note(form)}</Text>
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space(3) }}>
             {g.fields.map((f) => (
               <View key={f.key} style={{ flexBasis: 220, flexGrow: 1 }}>

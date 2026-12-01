@@ -1,21 +1,21 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, Modal, Pressable, StyleSheet, TextInput, View } from 'react-native';
-import { BANKS } from '@/config';
 import { peso } from '@/lib/format';
 import { colors, font, radius, space, themed } from '@/theme';
 import { Button, DemoBanner, Text } from './ui';
 
-export type PayMethod = 'gcash' | 'maya' | 'online_banking';
+export type PayMethod = 'gcash' | 'maya' | 'qrph';
 
-export const METHODS: Record<PayMethod, { label: string; color: string; icon: 'wallet' | 'card' | 'business' }> = {
+export const METHODS: Record<PayMethod, { label: string; color: string; icon: 'wallet' | 'card' | 'qr-code' }> = {
   gcash: { label: 'GCash', color: '#007DFE', icon: 'wallet' },
   maya: { label: 'Maya', color: '#00B464', icon: 'card' },
-  online_banking: { label: 'Online Banking', color: '#16324A', icon: 'business' },
+  qrph: { label: 'QR Ph', color: '#6D4AFF', icon: 'qr-code' },
 };
 
-/** Label for old payment rows that used the removed cash option. */
-export const methodLabel = (m: string) => METHODS[m as PayMethod]?.label ?? 'Cash';
+/** Label for any payment or withdrawal row, including the removed Online Banking and cash options. */
+export const methodLabel = (m: string) =>
+  METHODS[m as PayMethod]?.label ?? (m === 'online_banking' ? 'Online Banking' : 'Cash');
 
 /**
  * Simulated e-wallet checkout. Accepts any 4 digits as the PIN. No real money moves.
@@ -35,8 +35,7 @@ export function FakeWallet({
   onClose: (success: boolean) => void;
 }) {
   // Mounted fresh for each payment, so state starts clean every time.
-  const [step, setStep] = useState<'bank' | 'pin' | 'processing' | 'done'>(method === 'online_banking' ? 'bank' : 'pin');
-  const [bank, setBank] = useState<string | null>(null);
+  const [step, setStep] = useState<'qr' | 'pin' | 'processing' | 'done'>(method === 'qrph' ? 'qr' : 'pin');
   const [pin, setPin] = useState('');
   const [ref, setRef] = useState<string | null>(null);
   const m = METHODS[method];
@@ -69,31 +68,17 @@ export function FakeWallet({
           </View>
           <View style={{ padding: space(5), gap: space(4) }}>
             <DemoBanner />
-            {step === 'bank' && (
+            {step === 'qr' && (
               <>
                 <Text style={{ textAlign: 'center' }} variant="muted">
                   Pay PASA
                 </Text>
                 <Text style={{ textAlign: 'center', fontFamily: font.black, fontSize: 32 }}>{peso(amount)}</Text>
-                <Text variant="label" style={{ textAlign: 'center' }}>
-                  Choose your bank
+                <FakeQr seed={amount} />
+                <Text variant="muted" style={{ textAlign: 'center' }}>
+                  Scan with any bank or e-wallet app that supports QR Ph, then tap the button below.
                 </Text>
-                <View style={{ gap: 8 }}>
-                  {BANKS.slice(0, 6).map((b) => (
-                    <Pressable
-                      key={b}
-                      onPress={() => {
-                        setBank(b);
-                        setStep('pin');
-                      }}
-                      style={{ padding: 14, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, flexDirection: 'row', alignItems: 'center', gap: 10 }}
-                    >
-                      <Ionicons name="business-outline" size={20} color={colors.primaryDark} />
-                      <Text style={{ flex: 1, fontFamily: font.semibold }}>{b}</Text>
-                      <Ionicons name="chevron-forward" size={18} color={colors.muted} />
-                    </Pressable>
-                  ))}
-                </View>
+                <Button title="I've paid" onPress={() => setStep('processing')} style={{ backgroundColor: m.color, borderColor: m.color }} />
                 <Pressable onPress={() => onClose(false)}>
                   <Text style={{ textAlign: 'center', color: colors.muted }}>Cancel</Text>
                 </Pressable>
@@ -102,7 +87,7 @@ export function FakeWallet({
             {step === 'pin' && (
               <>
                 <Text style={{ textAlign: 'center' }} variant="muted">
-                  Pay PASA{bank ? ` · ${bank}` : ''}
+                  Pay PASA
                 </Text>
                 <Text style={{ textAlign: 'center', fontFamily: font.black, fontSize: 32 }}>{peso(amount)}</Text>
                 <Text variant="label" style={{ textAlign: 'center' }}>
@@ -136,7 +121,7 @@ export function FakeWallet({
                 <Ionicons name="checkmark-circle" size={72} color={colors.success} />
                 <Text variant="h2">Payment successful</Text>
                 <Text variant="muted" style={{ textAlign: 'center' }}>
-                  {peso(amount)} paid through {bank ? `${bank} ` : ''}{m.label}.
+                  {peso(amount)} paid through {m.label}.
                 </Text>
                 <Text style={{ fontFamily: font.bold }}>Ref. No. {ref}</Text>
                 <Button title="Done" onPress={() => onClose(true)} style={{ alignSelf: 'stretch' }} />
@@ -149,7 +134,47 @@ export function FakeWallet({
   );
 }
 
+/** The cells of a QR-code look-alike: the three corner squares, and a fixed random pattern for the same seed. */
+function qrGrid(seed: number, n: number) {
+  let x = seed * 9301 + 49297;
+  const rand = () => {
+    x = (x * 9301 + 49297) % 233280;
+    return x / 233280;
+  };
+  const finder = (r: number, c: number) => {
+    for (const [r0, c0] of [[0, 0], [0, n - 7], [n - 7, 0]]) {
+      const dr = r - r0;
+      const dc = c - c0;
+      if (dr >= -1 && dr <= 7 && dc >= -1 && dc <= 7) {
+        if (dr < 0 || dc < 0 || dr > 6 || dc > 6) return false;
+        return dr === 0 || dr === 6 || dc === 0 || dc === 6 || (dr >= 2 && dr <= 4 && dc >= 2 && dc <= 4);
+      }
+    }
+    return null;
+  };
+  return Array.from({ length: n }, (_, r) => Array.from({ length: n }, (_, c) => finder(r, c) ?? rand() > 0.52));
+}
+
+/** A QR-code look-alike for the demo (it encodes nothing). Same amount, same pattern. */
+function FakeQr({ seed }: { seed: number }) {
+  const n = 25;
+  const rows = qrGrid(seed, n);
+  const cell = 7;
+  return (
+    <View style={styles.qr} accessibilityLabel="QR Ph code (demo)">
+      {rows.map((row, r) => (
+        <View key={r} style={{ flexDirection: 'row' }}>
+          {row.map((on, c) => (
+            <View key={c} style={{ width: cell, height: cell, backgroundColor: on ? '#10283D' : '#FFFFFF' }} />
+          ))}
+        </View>
+      ))}
+    </View>
+  );
+}
+
 const styles = themed(() => StyleSheet.create({
+  qr: { alignSelf: 'center', padding: 12, backgroundColor: '#FFFFFF', borderRadius: radius.md, borderWidth: 1, borderColor: colors.border },
   backdrop: { flex: 1, backgroundColor: colors.overlay, justifyContent: 'flex-end' },
   sheet: { width: '100%', maxWidth: 430, alignSelf: 'center', backgroundColor: colors.surface, borderTopLeftRadius: radius.lg, borderTopRightRadius: radius.lg, overflow: 'hidden', paddingBottom: space(6) },
   brand: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: space(4) },

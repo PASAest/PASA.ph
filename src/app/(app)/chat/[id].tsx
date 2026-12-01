@@ -13,10 +13,12 @@ import { centered, WIDTH } from '@/lib/layout';
 import { checkText } from '@/lib/moderation';
 import { PRESENCE_LABEL, useStatuses } from '@/lib/presence';
 import { supabase } from '@/lib/supabase';
+import { getSupportId, SUPPORT_NAME } from '@/lib/support';
 import type { Conversation, Message, Profile } from '@/lib/types';
 import { pickMedia, signedUrls, uploadChatMedia } from '@/lib/upload';
 import { colors, font, radius, space, themed } from '@/theme';
 import { Name } from '@/components/Name';
+import { Logo } from '@/components/Logo';
 
 // 3.3 · Chat thread (live via Supabase Realtime) with photo and video attachments
 /** Where my message is: saved, received by their app, or opened by them. */
@@ -27,6 +29,8 @@ export default function Chat() {
   const { me } = useMe();
   const insets = useSafeAreaInsets();
   const [other, setOther] = useState<Profile | null>(null);
+  // Chatting with the PASA team: shown as "PASA Support" instead of the admin's own name.
+  const [isSupport, setIsSupport] = useState(false);
   const [messages, setMessages] = useState<Message[]>([]);
   const [text, setText] = useState(draft ?? '');
   const [blocked, setBlocked] = useState(false);
@@ -50,12 +54,14 @@ export default function Chat() {
       const convo = c as Conversation | null;
       if (!convo) return;
       const otherId = convo.user_a === me.id ? convo.user_b : convo.user_a;
-      const [{ data: p }, { data: m }, { data: b }] = await Promise.all([
+      const [{ data: p }, { data: m }, { data: b }, supportId] = await Promise.all([
         supabase.from('profiles').select('*').eq('id', otherId).single(),
         supabase.from('messages').select('*').eq('conversation_id', id).order('created_at'),
         supabase.from('blocks').select('blocker_id').or(`and(blocker_id.eq.${me.id},blocked_id.eq.${otherId}),and(blocker_id.eq.${otherId},blocked_id.eq.${me.id})`),
+        getSupportId(),
       ]);
       setOther(p);
+      setIsSupport(otherId === supportId);
       setMessages(m ?? []);
       setBlocked((b ?? []).length > 0);
       supabase.rpc('mark_messages_seen', { conv: id }).then();
@@ -133,19 +139,33 @@ export default function Chat() {
         <Pressable onPress={() => (router.canGoBack() ? router.back() : router.replace('/(tabs)/messages'))} hitSlop={12} accessibilityLabel="Go back">
           <Ionicons name="chevron-back" size={26} color={colors.text} />
         </Pressable>
-        <Pressable style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10 }} onPress={() => other && router.push(`/user/${other.id}`)}>
-          <View>
-            <Avatar profile={other} size={38} />
-            <StatusDot status={status} />
+        {isSupport ? (
+          <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+            <View style={{ width: 38, height: 38, borderRadius: 19, backgroundColor: colors.brandSoft, alignItems: 'center', justifyContent: 'center' }}>
+              <Logo size={24} />
+            </View>
+            <View>
+              <Text variant="title">{SUPPORT_NAME}</Text>
+              <Text variant="muted" style={{ fontSize: 12 }}>
+                The PASA team · usually replies within a day
+              </Text>
+            </View>
           </View>
-          <View>
-            <Name profile={other} />
-            <Text variant="muted" style={{ fontSize: 12 }}>
-              {status ? `${PRESENCE_LABEL[status]} · ` : ''}
-              {other?.is_tutor ? 'Tutor' : other?.program}
-            </Text>
-          </View>
-        </Pressable>
+        ) : (
+          <Pressable style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10 }} onPress={() => other && router.push(`/user/${other.id}`)}>
+            <View>
+              <Avatar profile={other} size={38} />
+              <StatusDot status={status} />
+            </View>
+            <View>
+              <Name profile={other} />
+              <Text variant="muted" style={{ fontSize: 12 }}>
+                {status ? `${PRESENCE_LABEL[status]} · ` : ''}
+                {other?.is_tutor ? 'Tutor' : other?.program}
+              </Text>
+            </View>
+          </Pressable>
+        )}
         <Pressable onPress={() => setMenu(true)} hitSlop={12} accessibilityLabel="More">
           <Ionicons name="ellipsis-horizontal" size={24} color={colors.text} />
         </Pressable>

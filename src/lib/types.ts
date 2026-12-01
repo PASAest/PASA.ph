@@ -23,6 +23,8 @@ export type Profile = {
   plus_trial_used: boolean;
   plus_boosts_left: number;
   last_seen_at: string | null;
+  /** Set by an admin after a 4th warning: no new listings or tutoring until then. */
+  restricted_until: string | null;
 };
 
 // Tutoring is online only. 'in_person' remains only so older bookings still display.
@@ -93,8 +95,13 @@ export type Booking = {
   amount: number;
   fee: number;
   status: BookingStatus;
-  /** When the tutor confirmed the session took place. After this the student can no longer cancel. */
+  /** "Confirm session complete" (tutor) and "Session done" (student). With both, the session completes. */
   delivered_at: string | null;
+  received_at: string | null;
+  /** The student asked to cancel a paid session; the tutor accepts or declines (cancelled automatically after 30 min). */
+  cancel_requested_at: string | null;
+  /** Private code for the built-in "Meet now" call. */
+  meeting_code: string;
   /** true on older records (the fee was added on top of the price); false when the fee is taken from the tutor's pay. */
   fee_on_top: boolean;
   created_at: string;
@@ -112,10 +119,15 @@ export type Order = {
   amount: number;
   deposit: number;
   fee: number;
-  status: 'paid' | 'completed' | 'returned' | 'cancelled';
+  status: 'paid' | 'completed' | 'returned' | 'cancelled' | 'declined';
   due_at: string | null;
-  /** When the seller confirmed they handed the item over. After this the buyer can no longer cancel. */
+  /** When the seller accepted the order. Before that the buyer can cancel; after it they can only request it. */
+  accepted_at: string | null;
+  /** "Delivery confirmed" (seller) and "I received it" (buyer). With both, the order completes. */
   delivered_at: string | null;
+  received_at: string | null;
+  /** The buyer asked to cancel; the seller accepts or declines (cancelled automatically after 1 hour). */
+  cancel_requested_at: string | null;
   /** true on older records (the fee was added on top of the price); false when the fee is taken from the seller's pay. */
   fee_on_top: boolean;
   created_at: string;
@@ -149,14 +161,23 @@ export type Payout = {
   id: string;
   user_id: string;
   amount: number;
-  method: 'gcash' | 'maya' | 'online_banking';
-  /** Which bank, for Online Banking withdrawals. */
+  method: 'gcash' | 'maya' | 'qrph' | 'online_banking'; // online_banking: older withdrawals only
+  /** Which bank or e-wallet, for QR Ph (and older Online Banking) withdrawals. */
   bank?: string | null;
   account_name: string;
   account_number: string;
   status: 'requested' | 'paid' | 'rejected';
   created_at: string;
   user?: Profile;
+};
+
+export type Warning = {
+  id: string;
+  user_id: string;
+  reason: string;
+  report_id: string | null;
+  issued_by: string | null;
+  created_at: string;
 };
 
 export type Notification = {

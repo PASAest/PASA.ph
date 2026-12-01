@@ -62,7 +62,7 @@ export default function SignUp() {
 
   return (
     <Screen back title="Create your account" footer={<Button title="Sign Up" onPress={submit} loading={loading} />}>
-      <Text variant="muted">For college students in Santa Rosa, Laguna. Next, you'll upload your school ID and COR so we can verify you.</Text>
+      <Text variant="muted">For college students in Santa Rosa, Laguna. Next, you'll upload your school ID or COR so we can verify you.</Text>
       <Field label="First name" value={form.first} onChangeText={set('first')} error={errors.first} autoComplete="given-name" />
       <Field label="Last name" value={form.last} onChangeText={set('last')} error={errors.last} autoComplete="family-name" />
       <Select label="School / University" options={SCHOOLS} value={school} onChange={setSchool} icon="school-outline" error={errors.school} />
@@ -94,7 +94,7 @@ export default function SignUp() {
         <Card style={{ flexDirection: 'row', gap: 10, alignItems: 'flex-start', borderColor: errors.agreed ? colors.danger : colors.border }}>
           <Ionicons name={agreed ? 'checkbox' : 'square-outline'} size={22} color={colors.primary} />
           <Text variant="muted" style={{ flex: 1 }}>
-            I agree to PASA's Terms and Community Rules, and consent to the processing of my data (including my ID and COR) under the Data Privacy Act of 2012.
+            I agree to PASA's Terms and Community Rules, and consent to the processing of my data (including my ID or COR) under the Data Privacy Act of 2012.
           </Text>
         </Card>
       </Pressable>

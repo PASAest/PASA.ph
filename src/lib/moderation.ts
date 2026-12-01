@@ -4,11 +4,20 @@
 const HARSH_WORDS = [
   'putangina', 'tangina', 'puta', 'gago', 'gaga', 'bobo', 'tanga', 'ulol', 'tarantado', 'leche', 'bwisit',
   'pakyu', 'hayop ka', 'fuck', 'shit', 'bitch', 'asshole', 'bastard', 'stupid', 'idiot', 'dumbass',
+  // Added by the group (October 2026)
+  'tanginamo', 'die', 'gagi', 'hayp', 'hayuf', 'wth', 'hell', 'tado', 'damn it', 'dang', 'bullshit', 'motherfucker',
+  'jerk', 'moron', 'freak', 'naneto', 'taena', 'pucha', 'kingina', 'goddamnit', 'goddammit', 'fuck it', 'the fuck',
+  'loser', 'scumbag', 'adik', 'punyeta', 'lintek', 'kupal', 'demonyo', 'siraulo', 'sira ulo', 'engot',
+  'son of a bitch', 'kill', 'bwakanangshit', 'bwakanangina', 'pakshet', 'shuta', 'shutaena', 'g4go', 'b0bo',
+  'p*tangina', 'fck', 'fvck', 'f*ck', 'b1tch', 'b/tch', 'b!tch',
 ];
 
 const FLIRTY_PHRASES = [
   'crush kita', 'ganda mo', 'pogi mo', 'sexy', 'hot mo', 'date tayo', 'baby ko', 'babe', 'jowa',
   'send pics', 'send pic', 'kiss', 'miss na kita', 'love you', 'iloveyou', 'i love you',
+  // Added by the group (October 2026)
+  'malandi', 'landi', 'harot', 'make out', 'spicy', 'seduce', 'flirt', 's3xy', 'kizz', 'babes', 'luvluv', 'laplap',
+  'mwaps', 'mwah', 'muah',
 ];
 
 // Academic items with answer keys, exercises, practice sets or quizzes need admin approval.
@@ -17,12 +26,21 @@ const BANNED_ITEM_TERMS = [
   'exercises', 'practice set', 'practice sets', 'quiz', 'quizzes', 'reviewer', 'test bank', 'leaked',
 ];
 
+// Look-alike characters people use to get past filters (b0bo, g4go, b1tch, $hit).
 const normalize = (text: string) =>
-  ` ${text.toLowerCase().replace(/[0@]/g, 'o').replace(/[1!]/g, 'i').replace(/3/g, 'e').replace(/\$/g, 's').replace(/[^a-zñ\s]/g, ' ').replace(/\s+/g, ' ')} `;
+  text.toLowerCase().replace(/[0@]/g, 'o').replace(/[1!]/g, 'i').replace(/3/g, 'e').replace(/4/g, 'a').replace(/\$/g, 's');
 
+const escape = (w: string) => w.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
+
+/** The first term found as a whole word or phrase: in the text as typed (catches "f*ck", "b/tch"), and with look-alike
+ * characters swapped back (catches "b0bo", "b!tch"). */
 const findTerm = (text: string, terms: string[]) => {
-  const t = normalize(text);
-  return terms.find((w) => t.includes(` ${w} `));
+  const typed = text.toLowerCase().replace(/\s+/g, ' ');
+  const plain = normalize(text).replace(/[^a-zñ\s]/g, ' ').replace(/\s+/g, ' ');
+  return terms.find((w) => {
+    const re = new RegExp(`(^|[^a-z0-9ñ])${escape(w)}($|[^a-z0-9ñ])`);
+    return re.test(typed) || re.test(plain) || re.test(normalize(typed));
+  });
 };
 
 // Links are blocked so deals and payments stay inside PASA (meeting links on bookings are the one exception).

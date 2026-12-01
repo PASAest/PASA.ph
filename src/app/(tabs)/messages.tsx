@@ -3,13 +3,16 @@ import { router } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { FlatList, Pressable, RefreshControl, StyleSheet, TextInput, View } from 'react-native';
 import { AppBar } from '@/components/AppBar';
+import { Logo } from '@/components/Logo';
 import { StatusDot } from '@/components/StatusDot';
 import { Avatar, Empty, Loading, Text } from '@/components/ui';
+import { openChat } from '@/lib/actions';
 import { useMe } from '@/lib/auth';
 import { fullName, timeAgo } from '@/lib/format';
 import { centered, WIDTH } from '@/lib/layout';
 import { useStatuses } from '@/lib/presence';
 import { supabase } from '@/lib/supabase';
+import { SUPPORT_NAME, useSupportId } from '@/lib/support';
 import type { Conversation, Profile } from '@/lib/types';
 import { useFocusLoad } from '@/lib/useFocusLoad';
 import { colors, font, radius, space, themed } from '@/theme';
@@ -42,9 +45,10 @@ function Highlight({ text, q, muted }: { text: string; q: string; muted?: boolea
   );
 }
 
-// 3.3 · Messages: normal chat list
+// 3.3 · Messages: PASA Support pinned on top, then the normal chat list
 export default function Messages() {
   const { me } = useMe();
+  const supportId = useSupportId();
   const [threads, setThreads] = useState<Thread[]>([]);
   const [search, setSearch] = useState('');
   const [found, setFound] = useState<Found[]>([]);
@@ -94,7 +98,11 @@ export default function Messages() {
   }, [q]);
 
   const byConvo = new Map(threads.map((t) => [t.id, t]));
-  const people = q ? threads.filter((t) => fullName(t.other).toLowerCase().includes(q)) : threads;
+  // The PASA team's own account sees support chats as normal threads; everyone else sees PASA Support pinned.
+  const pinSupport = !!supportId && supportId !== me.id;
+  const supportThread = pinSupport ? threads.find((t) => t.other?.id === supportId) : undefined;
+  const listed = pinSupport ? threads.filter((t) => t.other?.id !== supportId) : threads;
+  const people = q ? listed.filter((t) => fullName(t.other).toLowerCase().includes(q)) : listed;
   const rows: Row[] = q
     ? [
         ...(people.length ? [{ kind: 'header', title: 'People' } as Row, ...people.map((t) => ({ kind: 'thread', thread: t }) as Row)] : []),
@@ -102,7 +110,35 @@ export default function Messages() {
           ? [{ kind: 'header', title: 'Messages' } as Row, ...found.map((m) => ({ kind: 'message', message: m, thread: byConvo.get(m.conversation_id) }) as Row)]
           : []),
       ]
-    : threads.map((t) => ({ kind: 'thread', thread: t }));
+    : listed.map((t) => ({ kind: 'thread', thread: t }));
+
+  const support = pinSupport && !q && (
+    <Pressable
+      onPress={() => (supportThread ? router.push(`/chat/${supportThread.id}`) : openChat(supportId!))}
+      style={({ pressed }) => [styles.row, styles.pinned, pressed && { backgroundColor: colors.brandSoft }]}
+      accessibilityLabel="Message PASA Support"
+    >
+      <View style={styles.supportLogo}>
+        <Logo size={30} />
+      </View>
+      <View style={{ flex: 1, gap: 2 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+          <Text variant="title">{SUPPORT_NAME}</Text>
+          <Ionicons name="shield-checkmark" size={15} color={colors.primary} />
+        </View>
+        <Text variant="muted" numberOfLines={1}>
+          {supportThread?.last_message || 'Questions, problems or reports? Message the PASA team.'}
+        </Text>
+      </View>
+      {supportThread ? (
+        <Text variant="muted" style={{ fontSize: 12 }}>
+          {timeAgo(supportThread.last_message_at)}
+        </Text>
+      ) : (
+        <Ionicons name="pin" size={16} color={colors.muted} />
+      )}
+    </Pressable>
+  );
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
@@ -111,7 +147,7 @@ export default function Messages() {
       <Text variant="h2" style={{ paddingHorizontal: space(4), paddingBottom: space(2) }}>
         Messages
       </Text>
-      {threads.length > 0 && (
+      {listed.length > 0 && (
         <View style={styles.search}>
           <Ionicons name="search" size={18} color={colors.muted} />
           <TextInput
@@ -132,13 +168,14 @@ export default function Messages() {
         data={rows}
         keyExtractor={(r, i) => (r.kind === 'thread' ? r.thread.id : r.kind === 'message' ? r.message.id : `h${i}`)}
         keyboardShouldPersistTaps="handled"
+        ListHeaderComponent={support || null}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor={colors.primary} />}
         ListEmptyComponent={
           !loaded ? (
             <Loading />
           ) : q ? (
             <Empty icon="search-outline" title="No results" text={`Nothing matches “${search.trim()}” in your messages.`} />
-          ) : (
+          ) : pinSupport ? null : (
             <Empty icon="chatbubbles-outline" title="No messages yet" text="Message a tutor or seller from their profile or listing." />
           )
         }
@@ -202,4 +239,6 @@ const styles = themed(() => StyleSheet.create({
   searchInput: { flex: 1, minHeight: 44, fontFamily: font.regular, fontSize: 15, color: colors.text, outlineStyle: 'none' } as object,
   section: { fontFamily: font.bold, fontSize: 12.5, letterSpacing: 0.6, textTransform: 'uppercase', color: colors.muted, paddingHorizontal: space(4), paddingTop: space(3), paddingBottom: space(1) },
   row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: space(4), paddingVertical: space(3) },
+  pinned: { borderBottomWidth: 1, borderBottomColor: colors.border, marginBottom: space(1) },
+  supportLogo: { width: 50, height: 50, borderRadius: 25, backgroundColor: colors.brandSoft, alignItems: 'center', justifyContent: 'center' },
 }));

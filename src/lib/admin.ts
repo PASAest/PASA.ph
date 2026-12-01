@@ -18,6 +18,10 @@ export type AdminUser = {
   school: string;
   verification_status: string;
   tutor_status: string;
+  /** How many warnings the PASA team gave them. */
+  warnings: number;
+  /** Set on the 4th warning: no new listings or tutoring offers until then. */
+  restricted_until: string | null;
 };
 
 /** Asks for a short text answer. Web uses the browser prompt; native falls back to the default. */
@@ -36,6 +40,19 @@ export function ask(title: string, defaultValue: string): Promise<string | null>
 
 export async function banUser(userId: string, reason: string, adminId: string) {
   return supabase.from('bans').insert({ user_id: userId, reason, banned_by: adminId });
+}
+
+/** The warning limit: after 3 warnings, the next one restricts the account for a week (see on_warning in schema.sql). */
+export const WARNING_LIMIT = 3;
+
+/** What happens with the next warning, for the confirm message. */
+export const nextWarningNote = (count: number) =>
+  count >= WARNING_LIMIT
+    ? `This is warning ${count + 1}: they'll be restricted for 7 days from listing items and offering tutoring.`
+    : `This is warning ${count + 1} of ${WARNING_LIMIT}. They'll get a notification with your reason.`;
+
+export async function warnUser(userId: string, reason: string, adminId: string, reportId?: string) {
+  return supabase.from('warnings').insert({ user_id: userId, reason, issued_by: adminId, report_id: reportId ?? null });
 }
 
 export async function unbanUser(userId: string) {

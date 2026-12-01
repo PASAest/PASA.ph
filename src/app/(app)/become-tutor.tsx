@@ -9,7 +9,7 @@ import { confirm, notify } from '@/lib/actions';
 import { requireVerified, useMe } from '@/lib/auth';
 import { peso } from '@/lib/format';
 import { checkText } from '@/lib/moderation';
-import { useSettings } from '@/lib/settings';
+import { pct, useSettings } from '@/lib/settings';
 import { supabase } from '@/lib/supabase';
 import { toast } from '@/lib/toast';
 import { uploadDocument, type Picked } from '@/lib/upload';
@@ -22,7 +22,7 @@ const STATUS = {
   rejected: { label: 'Not approved', tone: 'red' },
 } as const;
 
-// Become a tutor / edit tutor profile. New tutors upload a CV; the PASA team approves them (ID + COR come from verification).
+// Become a tutor / edit tutor profile. New tutors upload a CV; the PASA team approves them (the ID or COR comes from verification).
 export default function BecomeTutor() {
   const { setup } = useLocalSearchParams<{ setup?: string }>();
   const { me, refreshProfile } = useMe();
@@ -99,7 +99,8 @@ export default function BecomeTutor() {
         </Card>
       )}
       <Text variant="muted">
-        Tutoring on PASA is online, through Zoom, Google Meet or MS Teams. Students pay through PASA and you get your full rate.
+        Tutoring on PASA is online, through Meet now, PASA’s built-in video call. Students pay through PASA, and your rate (less the {pct(settings.tutor_commission)}{' '}
+        commission) moves to your wallet once you both confirm the session.
       </Text>
       <Select label="Subjects you can teach" options={SUBJECTS} value={subjects} onChange={setSubjects} multiple icon="book-outline" />
       <Field
@@ -115,7 +116,7 @@ export default function BecomeTutor() {
         <>
           <DocUpload label="CV / Resume" hint="Photo or PDF" file={cv} onPick={setCv} uploaded={!!me.cv_doc_path} />
           <Text variant="muted" style={{ fontSize: 12.5 }}>
-            Your school ID and COR from verification are included in your application.
+            Your school ID or COR from verification is included in your application.
           </Text>
         </>
       )}

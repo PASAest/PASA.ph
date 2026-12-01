@@ -12,7 +12,7 @@ import { CONTACT_EMAIL, FACEBOOK_PAGE_NAME, FACEBOOK_URL, INSTAGRAM_URL, PROGRAM
 import { isInstalledApp } from '@/lib/appMode';
 import { useAuth } from '@/lib/auth';
 import { peso } from '@/lib/format';
-import { PLUS_PLANS, useSettings } from '@/lib/settings';
+import { pct, plusRate, PLUS_PLANS, useSettings } from '@/lib/settings';
 import { useTheme } from '@/lib/themeMode';
 import { font, saveMode, setBrowserBarColor, type Scheme } from '@/theme';
 import { DARK, HEADING_FONT, LIGHT } from '@/components/landing/palette';
@@ -68,10 +68,10 @@ const SCHOOL_NAMES = SCHOOLS.filter((s) => s !== 'Other');
 
 const FAQ = [
   ['Who can join PASA?', 'College students in Santa Rosa, Laguna. You sign up with your school, program and year, then upload your school ID or COR. The PASA team checks them before you can book, buy or sell.'],
-  ['How do payments work?', 'You pay with GCash, Maya, or Online Banking. PASA holds the money and only releases it to the tutor or seller after you confirm the session happened or you got the item. If it’s cancelled, you’re refunded.'],
-  ['How does online tutoring work?', 'Every session is online. You pick Zoom, Google Meet or MS Teams when you book, your tutor sends the meeting link, and you join from your phone or laptop.'],
+  ['How do payments work?', 'You pay with GCash or Maya, or QR Ph. PASA holds the money and only releases it to the tutor or seller after both of you confirm the session happened or the item was handed over. If it’s cancelled, you’re refunded.'],
+  ['How does online tutoring work?', 'Every session is online, right on PASA. Once your tutor accepts and you pay, tap “Meet now” in My Activity at the session time and the video call opens on your phone or laptop. No outside meeting links needed.'],
   ['What does it cost?', 'Signing up is free.'],
-  ['Can I sell reviewers or answer keys?', 'No. Assets is for books, calculators, supplies, and lab and drafting tools. Listings with photos, and anything that looks like answer keys, exercises or quizzes, are checked by an admin first.'],
+  ['Can I sell reviewers or answer keys?', 'No. Assets is for books, calculators, supplies, and lab and drafting tools. Every listing is checked by the PASA team before it goes live, and anything that looks like answer keys, exercises or quizzes is turned down.'],
   ['How do I become a tutor?', 'Get verified, then apply from your profile with your subjects, rate and CV. Once approved, students can find and book you, and your earnings go to your PASA wallet.'],
 ];
 
@@ -188,7 +188,7 @@ export default function Landing() {
               Turn Potential Into <Text style={{ fontFamily: H7, fontSize: wide ? 26 : tablet ? 24 : 21, color: INK_ON_LIGHT, backgroundColor: P.marker, paddingHorizontal: 4 }}>PASAbilities</Text>.
             </Text>
             <Text style={styles.lead}>
-              PASA is where students tutor students and trade the stuff school makes you buy. Book a tutor for an online session, sell your old books and calculators, and pay safely through secured GCash, Maya, and Online Banking.
+              PASA is where students tutor students and trade the stuff school makes you buy. Book a tutor for an online session, sell your old books and calculators, and pay safely through secured GCash, Maya, and QR Ph.
             </Text>
             <View style={{ flexDirection: 'row', gap: 18, alignItems: 'center', flexWrap: 'wrap', marginTop: 6 }}>
               <Btn title="Create a free account" onPress={start} />
@@ -235,15 +235,15 @@ export default function Landing() {
               steps={[
                 ['Sign up and verify', 'Pick your school and program, then upload your school ID or COR.'],
                 ['Post or browse', 'Say what you’re stuck on, or browse tutors by subject. Search Assets for books and gear.'],
-                ['Book and pay', 'Choose a time for Zoom, Meet, or Teams, pay securely online, confirm when the session is finished, and leave a rating.'],
+                ['Book and pay', 'Choose and schedule a time directly on PASA, pay securely online, confirm when the session is finished, and leave a rating.'],
               ]}
             />
             <Steps
               title="If you can help"
               steps={[
                 ['Apply to tutor', `Add your subjects, your rate from ${peso(settings.min_tutor_rate)}/hour and your CV.`],
-                ['Accept bookings', 'Students book a time. Send your Zoom, Meet or Teams link before the session.'],
-                ['Get paid', 'Once the student confirms, your earnings move to your wallet. Withdraw to GCash, Maya, and Online Banking.'],
+                ['Accept bookings', 'Students book a time. Accept it, then join with “Meet now” on PASA at the session time.'],
+                ['Get paid', 'Once you both confirm the session, your earnings move to your wallet. Withdraw to GCash, Maya, and QR Ph.'],
               ]}
             />
           </View>
@@ -260,9 +260,9 @@ export default function Landing() {
           </Reveal>
           <Reveal distance={18} delay={120} style={{ flex: 1, width: '100%' }}>
             <View style={{ gap: 12 }}>
-              <TutorRow name="Miguel Reyes" meta="3rd year · BS Accountancy" subjects="Cost Accounting · Financial Accounting" rate={150} modes="Online · Zoom" rating="4.9" color="#B9E4F5" />
-              <TutorRow name="Bea Cruz" meta="4th year · BS Computer Science" subjects="Calculus · Statistics · Programming" rate={160} modes="Online · Google Meet" rating="5.0" color="#F7C6D9" />
-              <TutorRow name="Jon Villanueva" meta="4th year · BS Civil Engineering" subjects="Engineering Mechanics · Drafting" rate={180} modes="Online · MS Teams" rating="4.8" color="#C9F2D8" />
+              <TutorRow name="Miguel Reyes" meta="3rd year · BS Accountancy" subjects="Cost Accounting · Financial Accounting" rate={150} modes="Online · PASA Meet" rating="4.9" color="#B9E4F5" />
+              <TutorRow name="Bea Cruz" meta="4th year · BS Computer Science" subjects="Calculus · Statistics · Programming" rate={160} modes="Online · PASA Meet" rating="5.0" color="#F7C6D9" />
+              <TutorRow name="Jon Villanueva" meta="4th year · BS Civil Engineering" subjects="Engineering Mechanics · Drafting" rate={180} modes="Online · PASA Meet" rating="4.8" color="#C9F2D8" />
               <Text style={{ color: P.muted, fontSize: 13 }}>Sample profiles for illustration.</Text>
             </View>
           </Reveal>
@@ -276,7 +276,7 @@ export default function Landing() {
             <Text style={[styles.body, { marginTop: 16 }]}>
               Sell books, calculators and drafting sets to students nearby. Delivery is arranged between you in chat, and the money is released to the seller once the buyer confirms they got the item.
             </Text>
-            <Text style={[styles.body, { marginTop: 12 }]}>Listings with photos are checked by an admin first, so answer keys and quizzes stay off PASA.</Text>
+            <Text style={[styles.body, { marginTop: 12 }]}>Every listing is checked by the PASA team first, so answer keys and quizzes stay off PASA.</Text>
           </Reveal>
           <Reveal distance={18} delay={120} style={{ flex: 1, width: '100%' }}>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12 }}>
@@ -297,9 +297,9 @@ export default function Landing() {
           <Reveal distance={18} delay={100}>
             <View style={[styles.flow, { flexDirection: wide ? 'row' : 'column' }]}>
               {[
-                ['You pay', 'Pay through GCash, Maya, or Online Banking.'],
+                ['You pay', 'Pay through GCash or Maya, or QR Ph.'],
                 ['PASA holds it', 'The money waits while the session or handover happens.'],
-                ['You confirm', 'Tap “Session done” or “I received it”. Cancelled? You’re refunded.'],
+                ['You both confirm', 'Tap “Session done” or “I received it”, and the tutor or seller confirms too. Cancelled? You’re refunded.'],
                 ['They get paid', 'The money lands in the tutor’s or seller’s wallet.'],
               ].map(([t, d], i, arr) => (
                 <View key={t} style={{ flex: 1, flexDirection: wide ? 'row' : 'column', alignItems: wide ? 'center' : 'stretch' }}>
@@ -356,7 +356,9 @@ export default function Landing() {
             <Text style={styles.label}>PASA Plus</Text>
             <Text style={[styles.h2, { fontSize: wide ? 40 : tablet ? 36 : 30, maxWidth: 760 }]}>For tutors and sellers who want to be seen first.</Text>
             <Text style={[styles.body, { marginTop: 12, maxWidth: 680 }]}>
-              {settings.plus_boosts} boosts a month to pin your posts and listings on top, a commission that’s {settings.plus_discount} points lower, and a Plus badge. Your first month is free.
+              Get {settings.plus_boosts} boosts monthly to pin your posts and listings on top, enjoy {pct(settings.plus_discount_pct)} lower commission rates (
+              {pct(settings.seller_commission)} to {pct(plusRate(settings, 'seller'))} and {pct(settings.tutor_commission)} to {pct(plusRate(settings, 'tutor'))}), and earn an
+              exclusive Plus badge.
             </Text>
           </Reveal>
           <Reveal distance={18} delay={100}>
@@ -605,7 +607,7 @@ function Pinned({ children, rotate, delay, style }: { children: ReactNode; rotat
 
 function Board({ wide }: { wide: boolean }) {
   const { settings } = useSettings();
-  const fee = Math.round((150 * settings.commission_rate) / 100); // the commission is taken out of the tutor's ₱150
+  const fee = Math.round((150 * settings.tutor_commission) / 100); // the commission is taken out of the tutor's ₱150
   const P = usePal();
   const styles = useStyles();
   return (
@@ -651,7 +653,7 @@ function Board({ wide }: { wide: boolean }) {
           <Text style={styles.noteName}>Earnings breakdown</Text>
           <View style={{ height: 1, backgroundColor: P.rule, marginVertical: 4 }} />
           <Row k="Student payment" v="₱150.00" />
-          <Row k={`App commission (${settings.commission_rate}%)`} v={`-₱${fee.toFixed(2)}`} />
+          <Row k={`App commission (${pct(settings.tutor_commission)})`} v={`-₱${fee.toFixed(2)}`} />
           <Row k="Net payout" v={`₱${(150 - fee).toFixed(2)}`} bold />
         </View>
       </Pinned>

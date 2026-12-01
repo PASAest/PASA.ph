@@ -5,13 +5,13 @@ import { useMe } from '@/lib/auth';
 import { colors, font, radius, space } from '@/theme';
 import { Text } from './ui';
 
-/** Home banner until the student is verified (ID + COR reviewed by an admin). */
+/** Home banner until the student is verified (ID or COR reviewed by an admin). */
 export function VerifyBanner() {
   const { me } = useMe();
   if (me.verification_status === 'verified') return null;
   const copy = {
-    unverified: { title: 'Verify your student account', body: 'Upload your school ID and COR to book tutors, buy and sell.', tone: colors.primary },
-    pending: { title: 'Verification in progress', body: 'The PASA team is checking your ID and COR. You can browse meanwhile.', tone: colors.warning },
+    unverified: { title: 'Verify your student account', body: 'Upload your school ID or COR to book tutors, buy and sell.', tone: colors.primary },
+    pending: { title: 'Verification in progress', body: 'The PASA team is checking your document. You can browse meanwhile.', tone: colors.warning },
     rejected: { title: 'Please re-upload your documents', body: me.rejection_note || 'We couldn\'t verify your ID or COR.', tone: colors.danger },
   }[me.verification_status];
   if (!copy) return null;

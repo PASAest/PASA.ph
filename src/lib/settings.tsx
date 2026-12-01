@@ -4,9 +4,13 @@ import type { Profile } from './types';
 
 /** Business rules the admin can change in /admin/settings. These defaults apply until they load. */
 export type AppSettings = {
-  commission_rate: number;
-  plus_discount: number;
+  /** PASA's commission (%) taken from the tutor's pay, and from the seller's pay. */
+  tutor_commission: number;
+  seller_commission: number;
+  /** PASA Plus members pay this much less commission (% off, e.g. 50 → 10% becomes 5%). */
+  plus_discount_pct: number;
   min_tutor_rate: number;
+  min_asset_price: number;
   boost_price: number;
   boost_days: number;
   plus_boosts: number;
@@ -17,9 +21,11 @@ export type AppSettings = {
 };
 
 export const DEFAULT_SETTINGS: AppSettings = {
-  commission_rate: 10,
-  plus_discount: 5,
+  tutor_commission: 10,
+  seller_commission: 5,
+  plus_discount_pct: 50,
   min_tutor_rate: 150,
+  min_asset_price: 75,
   boost_price: 20,
   boost_days: 3,
   plus_boosts: 10,
@@ -64,12 +70,23 @@ export const useSettings = () => useContext(SettingsContext);
 
 export const isPlus = (p?: Profile | null) => !!p?.plus_until && new Date(p.plus_until) > new Date();
 
-/** PASA's commission rate (%) for the tutor or seller who earns the money: the base rate, minus the Plus discount for members. */
-export const feeRate = (s: AppSettings, earner?: Profile | null) =>
-  Math.max(0, s.commission_rate - (isPlus(earner) ? s.plus_discount : 0));
+export type Earner = 'tutor' | 'seller';
 
-/** The commission on `amount`. It is taken out of the earner's pay; the buyer pays the listed price. */
-export const serviceFee = (amount: number, s: AppSettings, earner?: Profile | null) => Math.round((amount * feeRate(s, earner)) / 100);
+/** The base commission (%) for tutoring or for items. */
+export const baseRate = (s: AppSettings, kind: Earner) => (kind === 'tutor' ? s.tutor_commission : s.seller_commission);
+
+/** The Plus rate: the base commission less the Plus discount (10% → 5%, 5% → 2.5%). */
+export const plusRate = (s: AppSettings, kind: Earner) => Math.max(0, baseRate(s, kind) * (1 - s.plus_discount_pct / 100));
+
+/** PASA's commission rate (%) for the tutor or seller who earns the money, with the Plus discount for members. */
+export const feeRate = (s: AppSettings, kind: Earner, earner?: Profile | null) => (isPlus(earner) ? plusRate(s, kind) : baseRate(s, kind));
+
+/** The commission on `amount`, in whole pesos. It is taken out of the earner's pay; the buyer pays the listed price. */
+export const serviceFee = (amount: number, s: AppSettings, kind: Earner, earner?: Profile | null) =>
+  Math.round((amount * feeRate(s, kind, earner)) / 100);
+
+/** "10%" or "2.5%" */
+export const pct = (n: number) => `${Number(n.toFixed(2))}%`;
 
 export const PLUS_PLANS = [
   { months: 1, label: '1 month', key: 'plus_price_1m' },

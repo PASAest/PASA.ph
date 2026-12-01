@@ -5,16 +5,16 @@ import { DataTable, SearchBox } from '@/components/admin/widgets';
 import { Avatar, Badge, Button, Loading, Row, Text } from '@/components/ui';
 import { FilterDropdown } from '@/components/FilterDropdown';
 import { confirm, notify } from '@/lib/actions';
-import { ask, banUser, exportCsv, unbanUser, type AdminUser } from '@/lib/admin';
+import { ask, banUser, exportCsv, nextWarningNote, unbanUser, warnUser, WARNING_LIMIT, type AdminUser } from '@/lib/admin';
 import { useAuth } from '@/lib/auth';
-import { shortDate, timeAgo, yearLabel } from '@/lib/format';
+import { dateTime, shortDate, timeAgo, yearLabel } from '@/lib/format';
 import { supabase } from '@/lib/supabase';
 import { useFocusLoad } from '@/lib/useFocusLoad';
 import { font } from '@/theme';
 
-type Filter = 'all' | 'tutors' | 'plus' | 'banned';
+type Filter = 'all' | 'tutors' | 'plus' | 'warned' | 'banned';
 
-// /admin/users · Everyone on PASA, with ban/unban
+// /admin/users · Everyone on PASA, with warnings (the 4th restricts them for a week) and ban/unban
 export default function Users() {
   const { session } = useAuth();
   const [users, setUsers] = useState<AdminUser[] | null>(null);
@@ -37,6 +37,22 @@ export default function Users() {
     load();
   };
 
+  const warn = async (u: AdminUser) => {
+    if (!session) return;
+    const reason = await ask(`Warn ${u.first_name} ${u.last_name}? ${nextWarningNote(u.warnings)}\n\nReason:`, 'Broke the community rules');
+    if (reason == null) return;
+    const { error } = await warnUser(u.id, reason, session.user.id);
+    if (error) return notify('Could not warn', error.message);
+    load();
+  };
+
+  const lift = async (u: AdminUser) => {
+    if (!(await confirm(`Lift ${u.first_name}'s restriction?`, 'They can list items and offer tutoring again right away.', 'Lift restriction'))) return;
+    const { error } = await supabase.from('profiles').update({ restricted_until: null }).eq('id', u.id);
+    if (error) return notify('Could not lift the restriction', error.message);
+    load();
+  };
+
   const unban = async (u: AdminUser) => {
     if (!(await confirm(`Unban ${u.first_name}?`, 'They will be able to use PASA again.', 'Unban'))) return;
     const { error } = await unbanUser(u.id);
@@ -51,6 +67,7 @@ export default function Users() {
     if (filter === 'tutors' && !u.is_tutor) return false;
     if (filter === 'plus' && !(u.plus_until && new Date(u.plus_until) > now)) return false;
     if (filter === 'banned' && !u.banned) return false;
+    if (filter === 'warned' && !u.warnings) return false;
     return !q || `${u.first_name} ${u.last_name} ${u.email} ${u.program} ${u.school}`.toLowerCase().includes(q);
   });
 
@@ -58,8 +75,10 @@ export default function Users() {
     all: users.length,
     tutors: users.filter((u) => u.is_tutor).length,
     plus: users.filter((u) => u.plus_until && new Date(u.plus_until) > now).length,
+    warned: users.filter((u) => u.warnings > 0).length,
     banned: users.filter((u) => u.banned).length,
   };
+  const restricted = (u: AdminUser) => !!u.restricted_until && new Date(u.restricted_until) > now;
 
   return (
     <AdminPage
@@ -83,6 +102,8 @@ export default function Users() {
                 year: u.year_level,
                 tutor: u.is_tutor ? 'yes' : 'no',
                 joined: u.created_at,
+                warnings: u.warnings ?? 0,
+                restricted_until: u.restricted_until,
                 banned: u.banned ? 'yes' : 'no',
               })),
             )
@@ -98,9 +119,9 @@ export default function Users() {
           value={filter}
           allValue="all"
           onChange={setFilter}
-          options={(['all', 'tutors', 'plus', 'banned'] as Filter[]).map((f) => ({
+          options={(['all', 'tutors', 'plus', 'warned', 'banned'] as Filter[]).map((f) => ({
             value: f,
-            label: f === 'all' ? 'All users' : f === 'plus' ? 'PASA Plus' : f[0].toUpperCase() + f.slice(1),
+            label: f === 'all' ? 'All users' : f === 'plus' ? 'PASA Plus' : f === 'warned' ? 'Warned' : f[0].toUpperCase() + f.slice(1),
             count: counts[f],
           }))}
         />
@@ -142,6 +163,8 @@ export default function Users() {
                 {u.tutor_status === 'pending' && <Badge label="Tutor applicant" tone="yellow" />}
                 {u.is_tutor && <Badge label="Tutor" tone="green" />}
                 {u.plus_until && new Date(u.plus_until) > now && <Badge label="Plus" tone="yellow" />}
+                {u.warnings > 0 && <Badge label={`Warnings ${u.warnings}/${WARNING_LIMIT}`} tone={u.warnings >= WARNING_LIMIT ? 'red' : 'yellow'} />}
+                {restricted(u) && <Badge label={`Restricted until ${dateTime(u.restricted_until!)}`} tone="red" />}
                 {u.banned && <Badge label="Banned" tone="red" />}
               </Row>
             ),
@@ -155,10 +178,12 @@ export default function Users() {
           {
             key: 'actions',
             label: '',
-            width: 190,
+            width: 260,
             render: (u) => (
-              <Row gap={6}>
+              <Row gap={6} style={{ flexWrap: 'wrap' }}>
                 <Button title="View" small variant="outline" onPress={() => router.push(`/user/${u.id}`)} />
+                {!u.is_admin && !u.banned && <Button title="Warn" small variant="soft" icon="warning-outline" onPress={() => warn(u)} />}
+                {!u.is_admin && restricted(u) && <Button title="Lift" small variant="ghost" onPress={() => lift(u)} />}
                 {u.is_admin ? null : u.banned ? (
                   <Button title="Unban" small variant="soft" onPress={() => unban(u)} />
                 ) : (

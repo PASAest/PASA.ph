@@ -7,7 +7,7 @@ import { Button, Field, Text } from '@/components/ui';
 import { SUBJECTS } from '@/config';
 import { notify } from '@/lib/actions';
 import { useMe } from '@/lib/auth';
-import { peso } from '@/lib/format';
+import { dateTime, peso, restrictedUntil } from '@/lib/format';
 import { checkText } from '@/lib/moderation';
 import { useSettings } from '@/lib/settings';
 import { supabase } from '@/lib/supabase';
@@ -38,6 +38,10 @@ export default function NewPost() {
   const tutoring = type !== 'general';
 
   const submit = async () => {
+    const until = restrictedUntil(me);
+    if (type === 'offer_tutoring' && until) {
+      return notify('Your account is restricted', `After 4 warnings, you can't offer tutoring until ${dateTime(until)}.`);
+    }
     if (tutoring && !subject) return notify('Pick a subject');
     if (tutoring && budget && Number(budget) < settings.min_tutor_rate) {
       return notify('Rate too low', `The minimum is ${peso(settings.min_tutor_rate)} per hour. Leave it blank if you're not sure.`);

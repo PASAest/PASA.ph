@@ -11,7 +11,8 @@ export default function TabsLayout() {
   if (!session) return <Redirect href="/welcome" />;
   if (!profile) return <Loading />;
   // Profiles gained these columns in the v2 schema; without them the app can't work properly.
-  if (profile.verification_status === undefined) return <DbUpdateNeeded />;
+  // restricted_until is the newest profile column: without it, supabase/schema.sql hasn't been re-run yet.
+  if (profile.restricted_until === undefined) return <DbUpdateNeeded />;
 
   return (
     <Tabs screenOptions={{ headerShown: false }} tabBar={(props) => <TabBar {...props} />}>

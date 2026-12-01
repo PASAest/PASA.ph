@@ -19,7 +19,7 @@ const STATUS = {
   rejected: { label: 'Needs a new upload', tone: 'red' },
 } as const;
 
-// 2a · Verify you're a student: school ID + COR (Certificate of Registration), reviewed by the PASA team
+// 2a · Verify you're a student: school ID or COR (Certificate of Registration), one is enough, reviewed by the PASA team
 export default function Verify() {
   const { next } = useLocalSearchParams<{ next?: string }>();
   const { profile, session, refreshProfile } = useAuth();
@@ -31,7 +31,7 @@ export default function Verify() {
 
   const submit = async () => {
     if (!session || !profile) return;
-    if (!(idDoc || profile.id_doc_path) || !(cor || profile.cor_doc_path)) return notify('Add both documents', 'We need your school ID and your COR.');
+    if (!(idDoc || profile.id_doc_path || cor || profile.cor_doc_path)) return notify('Add a document', 'Upload your school ID or your COR. One is enough.');
     setSaving(true);
     try {
       const id_doc_path = idDoc ? await uploadDocument(idDoc, session.user.id, 'id') : profile.id_doc_path;
@@ -83,10 +83,10 @@ export default function Verify() {
       ) : (
         <>
           <Text variant="muted">
-            PASA is only for enrolled college students in Santa Rosa. Upload clear photos or PDFs. Only the PASA team can see them.
+            PASA is only for enrolled college students in Santa Rosa. Upload your school ID or your COR (only one is needed) as a clear photo or PDF. Only the PASA team can see it.
           </Text>
-          <DocUpload label="School ID" hint="Front of your current school ID" file={idDoc} onPick={setIdDoc} uploaded={!!profile?.id_doc_path} />
-          <DocUpload label="COR" hint="Certificate of Registration for this term" file={cor} onPick={setCor} uploaded={!!profile?.cor_doc_path} />
+          <DocUpload label="School ID" hint="Front of your current school ID (or upload your COR below)" file={idDoc} onPick={setIdDoc} uploaded={!!profile?.id_doc_path} />
+          <DocUpload label="COR (optional if you uploaded your ID)" hint="Certificate of Registration for this term" file={cor} onPick={setCor} uploaded={!!profile?.cor_doc_path} />
           <View style={{ flexDirection: 'row', gap: 8, alignItems: 'flex-start' }}>
             <Ionicons name="lock-closed-outline" size={16} color={colors.muted} />
             <Text variant="muted" style={{ flex: 1, fontSize: 12.5 }}>

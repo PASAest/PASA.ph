@@ -6,7 +6,7 @@ import { Screen } from '@/components/Screen';
 import { SelectField } from '@/components/SelectField';
 import { TimeField } from '@/components/TimeField';
 import { Avatar, Button, Card, Divider, Field, type IconName, Loading, Row, Text } from '@/components/ui';
-import { CANCEL_CUTOFF_MIN, PLATFORMS } from '@/config';
+import { CANCEL_CUTOFF_MIN, MEET_PLATFORM } from '@/config';
 import { notify } from '@/lib/actions';
 import { requireVerified, useMe } from '@/lib/auth';
 import { peso } from '@/lib/format';
@@ -20,7 +20,6 @@ import { Name } from '@/components/Name';
 
 const DURATIONS = [60, 90, 120, 180];
 const durationLabel = (m: number) => (m === 60 ? '1 hour' : `${m / 60} hours`);
-const PLATFORM_ICONS: Record<string, IconName> = { Zoom: 'videocam-outline', 'Google Meet': 'logo-google', 'MS Teams': 'people-outline' };
 
 const tomorrow = () => {
   const d = new Date();
@@ -28,7 +27,7 @@ const tomorrow = () => {
 };
 const isToday = (d: Date) => d.toDateString() === new Date().toDateString();
 
-// 3.5 · Book a tutor: subject, platform (Zoom / Google Meet / MS Teams), date/time, duration. Tutoring is online only.
+// 3.5 · Book a tutor: subject, date/time, duration. Tutoring is online only, on PASA ("Meet now").
 export default function BookTutor() {
   const { tutorId } = useLocalSearchParams<{ tutorId: string }>();
   const { me } = useMe();
@@ -39,7 +38,6 @@ export default function BookTutor() {
   const [customTime, setCustomTime] = useState(false);
   const [duration, setDuration] = useState(60);
   const { settings } = useSettings();
-  const [platform, setPlatform] = useState<string>(PLATFORMS[0]);
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
 
@@ -53,7 +51,7 @@ export default function BookTutor() {
   if (!tutor) return <Screen back title="Book a session"><Loading /></Screen>;
 
   const amount = Math.round((tutor.tutor_rate * duration) / 60);
-  const fee = serviceFee(amount, settings, tutor); // PASA's commission, taken from the tutor's pay
+  const fee = serviceFee(amount, settings, 'tutor', tutor); // PASA's commission, taken from the tutor's pay
 
   // On today, times earlier than the booking cut-off are shown as passed.
   const now = new Date();
@@ -74,7 +72,7 @@ export default function BookTutor() {
     const placeCheck = checkText(notes);
     if (!placeCheck.ok) return notify('Please edit your request', placeCheck.reason);
     if (!start) return notify('Pick a time');
-    if (start.getTime() < Date.now() + CANCEL_CUTOFF_MIN * 60000) return notify('Pick a later time', 'Sessions must start at least 15 minutes from now.');
+    if (start.getTime() < Date.now() + CANCEL_CUTOFF_MIN * 60000) return notify('Pick a later time', `Sessions must start at least ${CANCEL_CUTOFF_MIN} minutes from now.`);
     setSaving(true);
     const { error } = await supabase.from('bookings').insert({
       student_id: me.id,
@@ -83,7 +81,7 @@ export default function BookTutor() {
       starts_at: start.toISOString(),
       duration_min: duration,
       mode: 'online',
-      platform,
+      platform: MEET_PLATFORM,
       location: '',
       notes: notes.trim(),
       amount,
@@ -128,27 +126,15 @@ export default function BookTutor() {
         <CalendarPicker value={day} onChange={setDay} />
       </View>
       <TimeField label="Start time" value={time} onChange={setTime} earliest={earliest} custom={customTime} onCustomChange={setCustomTime} />
-      <Row gap={12} style={{ alignItems: 'flex-start' }}>
-        <View style={{ flex: 1 }}>
-          <SelectField
-            label="Duration"
-            icon="hourglass-outline"
-            value={duration}
-            onChange={setDuration}
-            options={DURATIONS.map((m) => ({ value: m, label: durationLabel(m), hint: peso(Math.round((tutor.tutor_rate * m) / 60)) }))}
-          />
-        </View>
-        <View style={{ flex: 1 }}>
-          <SelectField
-            label="Platform"
-            value={platform}
-            onChange={setPlatform}
-            options={PLATFORMS.map((p) => ({ value: p, label: p, icon: PLATFORM_ICONS[p] }))}
-          />
-        </View>
-      </Row>
+      <SelectField
+        label="Duration"
+        icon="hourglass-outline"
+        value={duration}
+        onChange={setDuration}
+        options={DURATIONS.map((m) => ({ value: m, label: durationLabel(m), hint: peso(Math.round((tutor.tutor_rate * m) / 60)) }))}
+      />
       <Text variant="muted" style={{ marginTop: -8 }}>
-        {tutor.first_name} will add the meeting link after accepting.
+        The session happens on PASA. Once you've paid, join it with “Meet now” in My Activity.
       </Text>
       <Field label="Notes for your tutor (optional)" placeholder="Topics you're stuck on, your exam date…" value={notes} onChangeText={setNotes} multiline />
       <Card style={{ gap: 8 }}>
@@ -162,7 +148,7 @@ export default function BookTutor() {
           <Text style={{ fontFamily: font.black, fontSize: 18, color: colors.primaryDark }}>{peso(amount)}</Text>
         </Row>
         <Text variant="muted" style={{ fontSize: 12.5 }}>
-          You pay the tutor’s rate, with no extra fees. You won't be charged yet. Free cancellation until {CANCEL_CUTOFF_MIN} minutes before the session.
+          You pay the tutor’s rate, with no extra fees. You won't be charged until {tutor.first_name} accepts. Free cancellation until {CANCEL_CUTOFF_MIN} minutes before the session.
         </Text>
       </Card>
     </Screen>

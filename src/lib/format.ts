@@ -37,3 +37,7 @@ export const extendFrom = (currentEnd: string | null, days: number) =>
 export const daysFromNow = (days: number) => new Date(Date.now() + days * 86400000).toISOString();
 
 export const referenceNo = () => `PASA-${Date.now().toString().slice(-8)}${Math.floor(Math.random() * 90 + 10)}`;
+
+/** While an admin restriction (4th warning) is on: no new listings or tutoring offers. */
+export const restrictedUntil = (p?: { restricted_until?: string | null } | null) =>
+  p?.restricted_until && new Date(p.restricted_until) > new Date() ? p.restricted_until : null;

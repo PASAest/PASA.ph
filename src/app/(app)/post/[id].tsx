@@ -8,6 +8,7 @@ import { Button, Loading, Row } from '@/components/ui';
 import { confirm, openChat } from '@/lib/actions';
 import { requireVerified, useMe } from '@/lib/auth';
 import { supabase } from '@/lib/supabase';
+import { toast } from '@/lib/toast';
 import type { Comment, Post } from '@/lib/types';
 import { useFocusLoad } from '@/lib/useFocusLoad';
 
@@ -46,7 +47,18 @@ export default function PostDetail() {
           },
         },
       ]
-    : [{ label: 'Report post', icon: 'flag-outline', onPress: () => router.push({ pathname: '/report', params: { type: 'post', id: post.id } }) }];
+    : [
+        {
+          label: 'Not interested',
+          icon: 'eye-off-outline',
+          onPress: async () => {
+            await supabase.from('hidden_posts').upsert({ user_id: me.id, post_id: post.id });
+            toast('Got it. You won’t see this post in your feed again.');
+            router.back();
+          },
+        },
+        { label: 'Report post', icon: 'flag-outline', onPress: () => router.push({ pathname: '/report', params: { type: 'post', id: post.id } }) },
+      ];
 
   return (
     <Screen

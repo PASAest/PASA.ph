@@ -339,7 +339,8 @@ create or replace function public.admin_list_users()
 returns table (
   id uuid, email text, first_name text, last_name text, program text, year_level int,
   is_tutor boolean, plus_until timestamptz, created_at timestamptz, last_sign_in_at timestamptz,
-  banned boolean, ban_reason text, is_admin boolean, school text, verification_status text, tutor_status text
+  banned boolean, ban_reason text, is_admin boolean, school text, verification_status text, tutor_status text,
+  warnings int, restricted_until timestamptz
 ) language plpgsql stable security definer set search_path = public as $$
 begin
   if not is_admin() then raise exception 'admins only'; end if;
@@ -347,7 +348,8 @@ begin
     select p.id, u.email::text, p.first_name, p.last_name, p.program, p.year_level,
            p.is_tutor, p.plus_until, p.created_at, u.last_sign_in_at,
            b.user_id is not null, coalesce(b.reason, ''), a.user_id is not null,
-           p.school, p.verification_status, p.tutor_status
+           p.school, p.verification_status, p.tutor_status,
+           (select count(*)::int from warnings w where w.user_id = p.id), p.restricted_until
     from profiles p
     join auth.users u on u.id = p.id
     left join bans b on b.user_id = p.id
@@ -385,6 +387,9 @@ begin
      and not (new.tutor_status = 'pending' or (new.tutor_status = 'none' and old.tutor_status <> 'none')) then
     raise exception 'Only admins can approve tutors';
   end if;
+  if new.restricted_until is distinct from old.restricted_until then
+    raise exception 'Only admins can change account restrictions';
+  end if;
   -- Tutor rates can't go below the minimum the admin set (checked when applying or changing the rate).
   if new.tutor_status in ('pending', 'approved')
      and (new.tutor_rate is distinct from old.tutor_rate or new.tutor_status is distinct from old.tutor_status)
@@ -408,21 +413,34 @@ begin
   if new.type <> 'general' and new.budget is not null and new.budget < min_rate then
     raise exception 'The minimum rate is ₱% per hour', min_rate;
   end if;
+  if new.type = 'offer_tutoring' and (tg_op = 'INSERT' or old.type <> 'offer_tutoring') and restricted(new.author_id) then
+    raise exception 'Your account is restricted for now, so you can''t offer tutoring';
+  end if;
   return new;
 end $$;
 drop trigger if exists posts_rate_guard on public.posts;
 create trigger posts_rate_guard before insert or update of budget, type on public.posts
   for each row execute function public.guard_post_rate();
 
--- Listings with a photo wait for an admin to check them (no answer keys, quizzes, etc.).
+-- Every new listing waits for an admin to check it (no answer keys, quizzes, uniforms or gadgets). Changing the
+-- photo, title or description sends it back for review. Items can't be priced below the minimum the admin set.
 create or replace function public.guard_listing()
 returns trigger language plpgsql security definer set search_path = public as $$
+declare min_price int := (select min_asset_price from app_settings where id = 1);
 begin
   -- auth.uid() is null in the SQL Editor and seed scripts run by the project owner.
   if auth.uid() is null or is_admin() then return new; end if;
+  if new.category in ('uniform', 'gadget') and (tg_op = 'INSERT' or new.category <> old.category) then
+    raise exception 'Uniforms and gadgets can''t be sold on PASA';
+  end if;
+  if new.price < min_price and (tg_op = 'INSERT' or new.price <> old.price) then
+    raise exception 'The minimum price is ₱%', min_price;
+  end if;
   if tg_op = 'INSERT' then
-    if new.photo_url is not null and new.status = 'available' then new.status := 'pending_review'; end if;
-  elsif new.photo_url is distinct from old.photo_url and new.photo_url is not null then
+    if restricted(new.seller_id) then raise exception 'Your account is restricted for now, so you can''t list items'; end if;
+    new.status := 'pending_review';
+  elsif old.status in ('available', 'rejected', 'pending_review')
+        and (new.photo_url is distinct from old.photo_url or new.title <> old.title or new.description <> old.description) then
     new.status := 'pending_review';
   elsif new.status is distinct from old.status and new.status = 'available' and old.status in ('pending_review', 'rejected') then
     raise exception 'Only admins can approve listings';
@@ -477,40 +495,148 @@ alter table public.orders add column if not exists delivered_at timestamptz;
 -- Same for tutoring: the tutor confirms the session took place ("Session completed"). The student can't cancel after that.
 alter table public.bookings add column if not exists delivered_at timestamptz;
 
+-- Two-way confirmation (November 2026). An order or session is completed only when both sides confirm:
+--   orders:   the seller accepts the order, then "Delivery confirmed" (seller, delivered_at) + "I received it" (buyer, received_at)
+--   bookings: "Confirm session complete" (tutor, delivered_at) + "Session done" (student, received_at)
+-- After the seller or tutor accepts, the buyer or student can only request a cancellation (cancel_requested_at).
+-- The other side accepts or declines it; with no answer it's cancelled automatically (1 hour for orders,
+-- 30 minutes for sessions).
+alter table public.orders add column if not exists accepted_at timestamptz;
+alter table public.orders add column if not exists received_at timestamptz;
+alter table public.orders add column if not exists cancel_requested_at timestamptz;
+alter table public.bookings add column if not exists received_at timestamptz;
+alter table public.bookings add column if not exists cancel_requested_at timestamptz;
+alter table public.orders drop constraint if exists orders_status_check;
+alter table public.orders add constraint orders_status_check check (status in ('paid', 'completed', 'returned', 'cancelled', 'declined'));
+-- Orders placed before this change were already going ahead, so they count as accepted.
+update public.orders set accepted_at = created_at where status = 'paid' and accepted_at is null and created_at < '2026-11-28';
+
+-- Sessions happen inside PASA ("Meet now"): each booking gets a private meeting code instead of a Zoom/Meet/Teams link.
+alter table public.bookings add column if not exists meeting_code text not null default replace(gen_random_uuid()::text, '-', '');
+
+-- QR Ph replaces Online Banking for new payments and withdrawals (older Online Banking records stay valid).
+alter table public.payments drop constraint if exists payments_method_check;
+alter table public.payments add constraint payments_method_check check (method in ('gcash', 'maya', 'qrph', 'online_banking', 'cash'));
+alter table public.payouts drop constraint if exists payouts_method_check;
+alter table public.payouts add constraint payouts_method_check check (method in ('gcash', 'maya', 'qrph', 'online_banking'));
+
+-- Separate commissions for tutoring and items, PASA Plus as a percentage off, and a minimum item price.
+alter table public.app_settings add column if not exists tutor_commission numeric not null default 10;
+alter table public.app_settings add column if not exists seller_commission numeric not null default 5;
+alter table public.app_settings add column if not exists plus_discount_pct numeric not null default 50;  -- % off the commission
+alter table public.app_settings add column if not exists min_asset_price int not null default 75;
+
+-- Admin warnings: up to 3 warnings; the 4th (and any after it) restricts the account for a week from listing
+-- items and offering tutoring.
+alter table public.profiles add column if not exists restricted_until timestamptz;
+create table if not exists public.warnings (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.profiles on delete cascade,
+  reason text not null default '',
+  report_id uuid references public.reports on delete set null,
+  issued_by uuid references public.profiles on delete set null,
+  created_at timestamptz not null default now()
+);
+
+-- "Not interested": posts a student hid from their feed.
+create table if not exists public.hidden_posts (
+  user_id uuid not null references public.profiles on delete cascade,
+  post_id uuid not null references public.posts on delete cascade,
+  created_at timestamptz not null default now(),
+  primary key (user_id, post_id)
+);
+
+-- Uniforms and academic gadgets are no longer sold on PASA. Remove the ones nobody ordered; hide the rest.
+delete from public.listings l
+where l.category in ('uniform', 'gadget') and not exists (select 1 from public.orders o where o.listing_id = l.id);
+update public.listings set status = 'rejected', review_note = 'Uniforms and gadgets are no longer sold on PASA.'
+where category in ('uniform', 'gadget') and status in ('available', 'pending_review');
+
+create or replace function public.restricted(uid uuid)
+returns boolean language sql stable security definer set search_path = public as $$
+  select coalesce((select restricted_until > now() from profiles where id = uid), false);
+$$;
+
 -- ─────────────────────────────────────────────────────────────
--- Orders, bookings and payments follow fixed steps, so nobody can cancel or change a deal after it's done:
---   paid → completed   only the buyer (when they confirm they received the item)
---   paid → cancelled   the buyer or the seller, but only until the buyer has received it
---   completed / cancelled orders can't change again, and their money fields can never be edited.
--- Admins and the SQL Editor are not limited by these.
+-- Orders, bookings and payments follow fixed steps, so nobody can cancel or change a deal after it's done.
+-- Orders (the buyer pays at checkout; the money is held):
+--   seller accepts (accepted_at) or declines (status declined, refunded)
+--   before the seller accepts, the buyer can cancel; after it, the buyer can only request a cancellation
+--   the seller can cancel until the handover is confirmed (that also answers a cancellation request)
+--   handover: "Delivery confirmed" (seller) + "I received it" (buyer); with both, the order completes and pays out
+--   completed / cancelled / declined orders can't change again, and their money fields can never be edited.
+-- Admins, the SQL Editor and PASA's own jobs (pasa.system) are not limited by these.
 -- ─────────────────────────────────────────────────────────────
 create or replace function public.guard_order()
 returns trigger language plpgsql as $$
+declare me uuid := auth.uid();
 begin
-  if auth.uid() is null or is_admin() then return new; end if;
-  if new.buyer_id <> old.buyer_id or new.seller_id <> old.seller_id or new.listing_id <> old.listing_id or new.kind <> old.kind
-     or new.amount <> old.amount or new.fee <> old.fee or new.deposit <> old.deposit or new.weeks <> old.weeks
-     or new.fee_on_top <> old.fee_on_top then
-    raise exception 'An order can''t be edited after it''s placed';
-  end if;
-  -- "Delivery confirmed": only the seller, once, while the order is still paid.
-  if new.delivered_at is distinct from old.delivered_at then
-    if old.delivered_at is not null then raise exception 'Delivery was already confirmed'; end if;
-    if auth.uid() <> old.seller_id then raise exception 'Only the seller can confirm the delivery'; end if;
-    if old.status <> 'paid' or new.status <> old.status then raise exception 'This order is already %, so it can''t be changed', old.status; end if;
-    new.delivered_at := now();
-  end if;
-  if new.status is distinct from old.status then
-    if old.status = 'paid' and new.status = 'completed' then
-      if auth.uid() <> old.buyer_id then raise exception 'Only the buyer can confirm they received the item'; end if;
-    elsif old.status = 'paid' and new.status = 'cancelled' then
-      -- Either side may cancel, but only until the seller has confirmed the delivery.
-      if old.delivered_at is not null then
-        raise exception 'The seller already confirmed the delivery. Confirm that you received it, or report a problem.';
-      end if;
-    else
+  if me is not null and not is_admin() and coalesce(current_setting('pasa.system', true), '') <> 'on' then
+    if new.buyer_id <> old.buyer_id or new.seller_id <> old.seller_id or new.listing_id <> old.listing_id or new.kind <> old.kind
+       or new.amount <> old.amount or new.fee <> old.fee or new.deposit <> old.deposit or new.weeks <> old.weeks
+       or new.fee_on_top <> old.fee_on_top then
+      raise exception 'An order can''t be edited after it''s placed';
+    end if;
+    if old.status <> 'paid' and (new.status is distinct from old.status or new.accepted_at is distinct from old.accepted_at
+       or new.delivered_at is distinct from old.delivered_at or new.received_at is distinct from old.received_at
+       or new.cancel_requested_at is distinct from old.cancel_requested_at) then
       raise exception 'This order is already %, so it can''t be changed', old.status;
     end if;
+    -- "Accept order": the seller, once.
+    if new.accepted_at is distinct from old.accepted_at then
+      if old.accepted_at is not null then raise exception 'This order was already accepted'; end if;
+      if me <> old.seller_id then raise exception 'Only the seller can accept the order'; end if;
+      new.accepted_at := now();
+    end if;
+    -- "Request cancellation": the buyer, after the seller accepted and before the handover. Either side can clear it
+    -- (the buyer withdraws it, or the seller declines it).
+    if new.cancel_requested_at is distinct from old.cancel_requested_at and new.cancel_requested_at is not null then
+      if old.cancel_requested_at is not null then raise exception 'A cancellation was already requested'; end if;
+      if me <> old.buyer_id then raise exception 'Only the buyer can request a cancellation'; end if;
+      if old.accepted_at is null then raise exception 'The seller hasn''t accepted yet, so you can cancel the order directly'; end if;
+      if old.delivered_at is not null or old.received_at is not null then
+        raise exception 'The handover was already confirmed, so the order can''t be cancelled. Report a problem instead.';
+      end if;
+      new.cancel_requested_at := now();
+    end if;
+    -- "Delivery confirmed": the seller, once, after accepting.
+    if new.delivered_at is distinct from old.delivered_at then
+      if old.delivered_at is not null then raise exception 'Delivery was already confirmed'; end if;
+      if me <> old.seller_id then raise exception 'Only the seller can confirm the delivery'; end if;
+      if coalesce(new.accepted_at, old.accepted_at) is null then raise exception 'Accept the order first'; end if;
+      if new.cancel_requested_at is not null then raise exception 'Answer the buyer''s cancellation request first'; end if;
+      new.delivered_at := now();
+    end if;
+    -- "I received it": the buyer, once, after the seller accepted. It withdraws any cancellation request.
+    if new.received_at is distinct from old.received_at then
+      if old.received_at is not null then raise exception 'You already confirmed you received it'; end if;
+      if me <> old.buyer_id then raise exception 'Only the buyer can confirm they received the item'; end if;
+      if old.accepted_at is null then raise exception 'The seller hasn''t accepted the order yet'; end if;
+      new.received_at := now();
+      new.cancel_requested_at := null;
+    end if;
+    if new.status is distinct from old.status then
+      if new.status = 'declined' then
+        if me <> old.seller_id then raise exception 'Only the seller can decline the order'; end if;
+        if old.accepted_at is not null then raise exception 'You already accepted this order. Cancel it instead.'; end if;
+      elsif new.status = 'cancelled' then
+        if old.delivered_at is not null or old.received_at is not null then
+          raise exception 'The handover was already confirmed, so the order can''t be cancelled. Report a problem instead.';
+        end if;
+        if me = old.buyer_id and old.accepted_at is not null then
+          raise exception 'The seller already accepted. Request a cancellation instead.';
+        end if;
+      elsif new.status = 'completed' then
+        raise exception 'The order completes once the buyer and the seller both confirm the handover';
+      else
+        raise exception 'This order can''t be changed that way';
+      end if;
+    end if;
+  end if;
+  -- Both sides confirmed the handover: the order is done and the payment is released (see on_order).
+  if new.status = 'paid' and new.delivered_at is not null and new.received_at is not null then
+    new.status := 'completed';
+    new.cancel_requested_at := null;
   end if;
   return new;
 end $$;
@@ -519,35 +645,79 @@ create trigger orders_guard before update on public.orders
   for each row execute function public.guard_order();
 
 -- Tutoring bookings follow fixed steps too:
---   the tutor confirms the session took place (once the start time has passed); only the student marks it done and pays out;
---   a paid session can be cancelled until 15 minutes before it starts (the student) and never after the tutor confirmed it;
---   finished, cancelled or declined bookings can't change.
+--   the tutor accepts or declines a request; the student pays an accepted one
+--   the student can cancel until they pay; after that they can only request a cancellation, until 30 minutes before
+--   the start. The tutor accepts it (cancels) or declines it; with no answer in 30 minutes it's cancelled.
+--   the tutor can cancel until the session is confirmed
+--   after the start: "Confirm session complete" (tutor) + "Session done" (student); with both, it completes and pays out
+--   finished, cancelled or declined bookings can't change. A restricted tutor can't accept new requests.
 create or replace function public.guard_booking()
 returns trigger language plpgsql as $$
+declare me uuid := auth.uid();
 begin
-  if auth.uid() is null or is_admin() then return new; end if;
-  if new.delivered_at is distinct from old.delivered_at then
-    if old.delivered_at is not null then raise exception 'The session was already confirmed'; end if;
-    if auth.uid() <> old.tutor_id then raise exception 'Only the tutor can confirm the session took place'; end if;
-    if old.status <> 'paid' or new.status <> old.status then raise exception 'This booking is %, so it can''t be changed', old.status; end if;
-    if now() < old.starts_at then raise exception 'The session hasn''t started yet'; end if;
-    new.delivered_at := now();
-  end if;
-  if new.status is distinct from old.status then
-    if old.status in ('completed', 'cancelled', 'declined') then
+  if me is not null and not is_admin() and coalesce(current_setting('pasa.system', true), '') <> 'on' then
+    if old.status in ('completed', 'cancelled', 'declined') and (new.status is distinct from old.status
+       or new.delivered_at is distinct from old.delivered_at or new.received_at is distinct from old.received_at
+       or new.cancel_requested_at is distinct from old.cancel_requested_at) then
       raise exception 'This booking is already %, so it can''t be changed', old.status;
     end if;
-    if new.status = 'completed' and auth.uid() <> old.student_id then
-      raise exception 'Only the student can mark a session as done';
+    -- "Confirm session complete": the tutor, once, after the start time.
+    if new.delivered_at is distinct from old.delivered_at then
+      if old.delivered_at is not null then raise exception 'The session was already confirmed'; end if;
+      if me <> old.tutor_id then raise exception 'Only the tutor can confirm the session took place'; end if;
+      if old.status <> 'paid' or new.status <> old.status then raise exception 'This booking is %, so it can''t be changed', old.status; end if;
+      if now() < old.starts_at then raise exception 'The session hasn''t started yet'; end if;
+      new.delivered_at := now();
+      new.cancel_requested_at := null;
     end if;
-    if new.status = 'cancelled' and old.status = 'paid' then
-      if old.delivered_at is not null then
-        raise exception 'The tutor already confirmed the session took place. Confirm it, or report a problem.';
+    -- "Session done": the student, once, after the start time.
+    if new.received_at is distinct from old.received_at then
+      if old.received_at is not null then raise exception 'You already marked the session as done'; end if;
+      if me <> old.student_id then raise exception 'Only the student can mark the session as done'; end if;
+      if old.status <> 'paid' or new.status <> old.status then raise exception 'This booking is %, so it can''t be changed', old.status; end if;
+      if now() < old.starts_at then raise exception 'The session hasn''t started yet'; end if;
+      new.received_at := now();
+      new.cancel_requested_at := null;
+    end if;
+    -- "Request cancellation": the student, on a paid session, until 30 minutes before it starts.
+    if new.cancel_requested_at is distinct from old.cancel_requested_at and new.cancel_requested_at is not null then
+      if old.cancel_requested_at is not null then raise exception 'A cancellation was already requested'; end if;
+      if me <> old.student_id then raise exception 'Only the student can request a cancellation'; end if;
+      if old.status <> 'paid' then raise exception 'You can cancel this booking directly'; end if;
+      if old.delivered_at is not null or old.received_at is not null then raise exception 'The session was already confirmed'; end if;
+      if now() > old.starts_at - interval '30 minutes' then
+        raise exception 'Cancellations close 30 minutes before the session starts';
       end if;
-      if auth.uid() = old.student_id and now() > old.starts_at - interval '15 minutes' then
-        raise exception 'A session can only be cancelled until 15 minutes before it starts';
+      new.cancel_requested_at := now();
+    end if;
+    if new.status is distinct from old.status then
+      if new.status in ('accepted', 'declined') then
+        if me <> old.tutor_id or old.status <> 'requested' then raise exception 'Only the tutor can accept or decline a request'; end if;
+        if new.status = 'accepted' and restricted(me) then
+          raise exception 'Your account is restricted for now, so you can''t take new sessions';
+        end if;
+      elsif new.status = 'paid' then
+        if me <> old.student_id or old.status <> 'accepted' then raise exception 'Only the student can pay for an accepted session'; end if;
+      elsif new.status = 'completed' then
+        raise exception 'The session completes once the student and the tutor both confirm it';
+      elsif new.status = 'cancelled' then
+        if old.status = 'paid' then
+          if old.delivered_at is not null or old.received_at is not null then
+            raise exception 'The session was already confirmed, so it can''t be cancelled. Report a problem instead.';
+          end if;
+          if me = old.student_id then
+            raise exception 'This session is paid. Request a cancellation instead, and the tutor will answer.';
+          end if;
+        end if;
+      else
+        raise exception 'This booking can''t be changed that way';
       end if;
     end if;
+  end if;
+  -- Both sides confirmed: the session is done and the payment is released (see on_booking).
+  if new.status = 'paid' and new.delivered_at is not null and new.received_at is not null then
+    new.status := 'completed';
+    new.cancel_requested_at := null;
   end if;
   return new;
 end $$;
@@ -555,13 +725,13 @@ drop trigger if exists bookings_guard on public.bookings;
 create trigger bookings_guard before update on public.bookings
   for each row execute function public.guard_booking();
 
--- Payments: only held money can move, only the payer releases it, and a payment can't be refunded once the
--- item was received or the session marked done.
+-- Payments: only held money can move. It's released once its order or session is completed (both sides confirmed,
+-- whoever confirmed last), and refunded only when it's cancelled or declined.
 create or replace function public.guard_payment()
 returns trigger language plpgsql security definer set search_path = public as $$
 declare ref_status text;
 begin
-  if auth.uid() is null or is_admin() then return new; end if;
+  if auth.uid() is null or is_admin() or coalesce(current_setting('pasa.system', true), '') = 'on' then return new; end if;
   if new.payer_id <> old.payer_id or new.payee_id is distinct from old.payee_id or new.ref_type <> old.ref_type
      or new.ref_id is distinct from old.ref_id or new.method <> old.method or new.amount <> old.amount
      or new.fee <> old.fee or new.payee_amount is distinct from old.payee_amount or new.reference_no <> old.reference_no then
@@ -575,7 +745,6 @@ begin
              when 'booking' then (select status from bookings where id = old.ref_id)
            end into ref_status;
     if new.status = 'released' then
-      if auth.uid() <> old.payer_id then raise exception 'Only the payer can release a payment'; end if;
       if ref_status is distinct from 'completed' then raise exception 'The payment is released once the item is received or the session is done'; end if;
     elsif new.status = 'refunded' then
       if ref_status is null or ref_status not in ('cancelled', 'declined') then
@@ -773,12 +942,27 @@ create trigger messages_after_insert after insert on public.messages
 create or replace function public.on_booking()
 returns trigger language plpgsql security definer set search_path = public as $$
 begin
-  if tg_op = 'UPDATE' and new.delivered_at is not null and old.delivered_at is null then
-    perform notify(new.student_id, 'Session completed', display_name(new.tutor_id) || ' says the ' || new.subject || ' session took place. Tap "Session done" to pay them.', '/activity');
-  end if;
   if tg_op = 'INSERT' then
     perform notify(new.tutor_id, 'New tutoring request',
       display_name(new.student_id) || ' wants help in ' || new.subject, '/activity');
+    return new;
+  end if;
+  if new.status = old.status and new.status = 'paid' then
+    if new.delivered_at is not null and old.delivered_at is null then
+      perform notify(new.student_id, 'Session completed', display_name(new.tutor_id) || ' confirmed the ' || new.subject
+        || ' session. Tap "Session done" to confirm it too and pay them.', '/activity');
+    end if;
+    if new.received_at is not null and old.received_at is null then
+      perform notify(new.tutor_id, 'Session marked done', display_name(new.student_id) || ' marked the ' || new.subject
+        || ' session as done. Tap "Confirm session complete" to get paid.', '/activity');
+    end if;
+    if new.cancel_requested_at is not null and old.cancel_requested_at is null then
+      perform notify(new.tutor_id, 'Cancellation requested', display_name(new.student_id) || ' wants to cancel the '
+        || new.subject || ' session. Accept or decline within 30 minutes, or it''s cancelled automatically.', '/activity');
+    elsif new.cancel_requested_at is null and old.cancel_requested_at is not null and auth.uid() = new.tutor_id then
+      perform notify(new.student_id, 'Cancellation declined', display_name(new.tutor_id) || ' is keeping the '
+        || new.subject || ' session.', '/activity');
+    end if;
   elsif new.status <> old.status then
     if new.status = 'accepted' then
       perform notify(new.student_id, 'Booking accepted',
@@ -787,16 +971,25 @@ begin
       perform notify(new.student_id, 'Booking declined', display_name(new.tutor_id) || ' can''t make it this time.', '/activity');
     elsif new.status = 'paid' then
       perform notify(new.tutor_id, 'Session confirmed',
-        display_name(new.student_id) || ' paid. ' ||
-        case when new.mode = 'online' then 'Online via ' || new.platform || '.' else 'Meet at ' || new.location || '.' end, '/activity');
+        display_name(new.student_id) || ' paid. Join with "Meet now" in My Activity at the session time.', '/activity');
     elsif new.status = 'completed' then
       update payments set status = 'released' where ref_type = 'booking' and ref_id = new.id and status = 'held';
       perform notify(new.tutor_id, 'Payment released',
-        'PHP ' || new.amount || ' for ' || new.subject || ' is now yours. Leave a review!', '/activity');
+        'Your pay for ' || new.subject || ' is now in your wallet. Leave a review!', '/activity');
     elsif new.status = 'cancelled' then
       update payments set status = 'refunded' where ref_type = 'booking' and ref_id = new.id and status = 'held';
-      perform notify(case when auth.uid() = new.tutor_id then new.student_id else new.tutor_id end,
-        'Booking cancelled', new.subject || ' session was cancelled.', '/activity');
+      if auth.uid() is null or auth.uid() not in (new.student_id, new.tutor_id) or old.cancel_requested_at is not null then
+        -- Cancelled after the student asked (accepted by the tutor, or automatically): tell both.
+        perform notify(new.student_id, 'Session cancelled', new.subject || ' session was cancelled.'
+          || case when old.status = 'paid' then ' Your payment was refunded.' else '' end, '/activity');
+        if auth.uid() is distinct from new.tutor_id then
+          perform notify(new.tutor_id, 'Session cancelled', new.subject || ' session was cancelled.', '/activity');
+        end if;
+      else
+        perform notify(case when auth.uid() = new.tutor_id then new.student_id else new.tutor_id end,
+          'Booking cancelled', new.subject || ' session was cancelled.'
+          || case when old.status = 'paid' and auth.uid() = new.tutor_id then ' Your payment was refunded.' else '' end, '/activity');
+      end if;
     end if;
   end if;
   return new;
@@ -810,27 +1003,52 @@ returns trigger language plpgsql security definer set search_path = public as $$
 declare t text;
 begin
   select title into t from listings where id = new.listing_id;
-  if tg_op = 'UPDATE' and new.delivered_at is not null and old.delivered_at is null then
-    perform notify(new.buyer_id, 'Delivery confirmed', display_name(new.seller_id) || ' says "' || t || '" was handed over. Tap "I received it" once you have it.', '/activity');
-  end if;
   if tg_op = 'INSERT' then
     update listings set status = case when new.kind = 'rent' then 'on_loan' else 'reserved' end where id = new.listing_id;
-    perform notify(new.seller_id, case when new.kind = 'rent' then 'Your item was rented' else 'Your item was bought' end,
-      display_name(new.buyer_id) || ' paid for "' || t || '". Arrange delivery in chat.', '/activity');
+    perform notify(new.seller_id, 'New order: accept or decline',
+      display_name(new.buyer_id) || ' paid for "' || t || '". Accept the order, then coordinate the handover via chat.', '/activity');
+    return new;
+  end if;
+  if new.status = old.status and new.status = 'paid' then
+    if new.accepted_at is not null and old.accepted_at is null then
+      perform notify(new.buyer_id, 'Order accepted', display_name(new.seller_id) || ' accepted your order for "' || t
+        || '". Coordinate the handover via chat.', '/activity');
+    end if;
+    if new.delivered_at is not null and old.delivered_at is null then
+      perform notify(new.buyer_id, 'Delivery confirmed', display_name(new.seller_id) || ' says "' || t
+        || '" was handed over. Tap "I received it" once you have it.', '/activity');
+    end if;
+    if new.received_at is not null and old.received_at is null then
+      perform notify(new.seller_id, 'Buyer received the item', display_name(new.buyer_id) || ' got "' || t
+        || '". Tap "Delivery confirmed" to get paid.', '/activity');
+    end if;
+    if new.cancel_requested_at is not null and old.cancel_requested_at is null then
+      perform notify(new.seller_id, 'Cancellation requested', display_name(new.buyer_id) || ' wants to cancel the order for "'
+        || t || '". Accept or decline within 1 hour, or it''s cancelled automatically.', '/activity');
+    elsif new.cancel_requested_at is null and old.cancel_requested_at is not null and auth.uid() = new.seller_id then
+      perform notify(new.buyer_id, 'Cancellation declined', display_name(new.seller_id) || ' is going ahead with "' || t || '".', '/activity');
+    end if;
   elsif new.status <> old.status then
     if new.status = 'completed' then
       update payments set status = 'released' where ref_type = 'order' and ref_id = new.id and status = 'held';
-    elsif new.status = 'cancelled' then
-      update payments set status = 'refunded' where ref_type = 'order' and ref_id = new.id and status = 'held';
-    end if;
-    if new.status = 'completed' and new.kind = 'buy' then
       update listings set status = 'sold' where id = new.listing_id;
-      perform notify(new.seller_id, 'Payment released', 'PHP ' || new.amount || ' for "' || t || '" is now yours.', '/activity');
+      perform notify(new.seller_id, 'Payment released', 'Your pay for "' || t || '" is now in your wallet.', '/activity');
+    elsif new.status in ('cancelled', 'declined') then
+      update payments set status = 'refunded' where ref_type = 'order' and ref_id = new.id and status = 'held';
+      update listings set status = 'available' where id = new.listing_id and status in ('reserved', 'on_loan');
+      if new.status = 'declined' then
+        perform notify(new.buyer_id, 'Order declined', display_name(new.seller_id) || ' can''t sell "' || t || '" right now. Your payment was refunded.', '/activity');
+      else
+        if auth.uid() is distinct from new.buyer_id then
+          perform notify(new.buyer_id, 'Order cancelled', 'Your order for "' || t || '" was cancelled. Your payment was refunded.', '/activity');
+        end if;
+        if auth.uid() is distinct from new.seller_id then
+          perform notify(new.seller_id, 'Order cancelled', 'The order for "' || t || '" was cancelled. The item is listed again.', '/activity');
+        end if;
+      end if;
     elsif new.status = 'returned' then
       update listings set status = 'available' where id = new.listing_id;
       perform notify(new.buyer_id, 'Deposit refunded', '"' || t || '" was returned. Your deposit is back.', '/activity');
-    elsif new.status = 'cancelled' then
-      update listings set status = 'available' where id = new.listing_id;
     end if;
   end if;
   return new;
@@ -1013,6 +1231,90 @@ do $$ begin
 exception when duplicate_object then null; end $$;
 do $$ begin
   alter publication supabase_realtime add table public.payouts;
+exception when duplicate_object then null; end $$;
+
+-- ─────────────────────────────────────────────────────────────
+-- November 2026: warnings, "Not interested", support chat, Meet now, automatic cancellations
+-- ─────────────────────────────────────────────────────────────
+-- A restricted tutor can't be booked.
+create or replace function public.guard_new_booking()
+returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  if auth.uid() is not null and not is_admin() and restricted(new.tutor_id) then
+    raise exception 'This tutor can''t take bookings right now';
+  end if;
+  return new;
+end $$;
+drop trigger if exists bookings_new_guard on public.bookings;
+create trigger bookings_new_guard before insert on public.bookings
+  for each row execute function public.guard_new_booking();
+
+-- Each warning notifies the student. From the 4th, the account is restricted for 7 days.
+create or replace function public.on_warning()
+returns trigger language plpgsql security definer set search_path = public as $$
+declare n int;
+begin
+  select count(*) into n from warnings where user_id = new.user_id;
+  if n >= 4 then
+    update profiles set restricted_until = now() + interval '7 days' where id = new.user_id;
+    perform notify(new.user_id, 'Your account is restricted for 7 days',
+      'This is warning ' || n || '. You can''t list items or offer tutoring until '
+      || to_char((now() + interval '7 days') at time zone 'Asia/Manila', 'Mon DD, HH12:MI AM') || '. '
+      || coalesce(nullif(new.reason, ''), ''), '/notifications');
+  else
+    perform notify(new.user_id, 'Warning ' || n || ' of 3 from PASA',
+      coalesce(nullif(new.reason, ''), 'You were reported for breaking the community rules.')
+      || ' After 3 warnings, the next one restricts your account for a week.', '/notifications');
+  end if;
+  return new;
+end $$;
+drop trigger if exists warnings_after_insert on public.warnings;
+create trigger warnings_after_insert after insert on public.warnings
+  for each row execute function public.on_warning();
+
+-- The PASA team's account for the pinned "PASA Support" chat: the first admin.
+create or replace function public.support_user_id()
+returns uuid language sql stable security definer set search_path = public as $$
+  select a.user_id from admins a join profiles p on p.id = a.user_id order by a.created_at, a.user_id limit 1;
+$$;
+
+-- What the Meet now page shows. The meeting code is private to the student and tutor (they see it on the booking),
+-- so the page can open in a phone's browser without signing in.
+drop function if exists public.meeting_info(text);
+create or replace function public.meeting_info(code text)
+returns table (subject text, starts_at timestamptz, duration_min int, status text, tutor_id uuid, student_id uuid,
+  tutor_name text, student_name text)
+language sql stable security definer set search_path = public as $$
+  select b.subject, b.starts_at, b.duration_min, b.status, b.tutor_id, b.student_id,
+    display_name(b.tutor_id), display_name(b.student_id)
+  from bookings b where b.meeting_code = code and length(code) >= 24;
+$$;
+
+-- Cancellation requests nobody answered: orders after 1 hour, sessions after 30 minutes.
+-- The app calls this when My Activity opens; pg_cron (if enabled) also runs it every minute.
+create or replace function public.expire_cancel_requests()
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  perform set_config('pasa.system', 'on', true);
+  update orders set status = 'cancelled' where status = 'paid' and cancel_requested_at < now() - interval '1 hour';
+  update bookings set status = 'cancelled' where status = 'paid' and cancel_requested_at < now() - interval '30 minutes';
+  perform set_config('pasa.system', 'off', true);
+end $$;
+do $$ begin
+  if exists (select 1 from pg_extension where extname = 'pg_cron') then
+    perform cron.schedule('pasa-expire-cancel-requests', '* * * * *', 'select public.expire_cancel_requests()');
+  end if;
+exception when others then null; end $$;
+
+alter table public.warnings enable row level security;
+alter table public.hidden_posts enable row level security;
+create policy "own or admin" on public.warnings for select to authenticated using (user_id = auth.uid() or is_admin());
+create policy "admin" on public.warnings for insert to authenticated with check (is_admin() and issued_by = auth.uid());
+create policy "admin delete" on public.warnings for delete to authenticated using (is_admin());
+create policy "own" on public.hidden_posts for all to authenticated using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+do $$ begin
+  alter publication supabase_realtime add table public.listings;
 exception when duplicate_object then null; end $$;
 
 -- ─────────────────────────────────────────────────────────────

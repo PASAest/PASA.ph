@@ -4,13 +4,14 @@ import { useCallback, useState } from 'react';
 import { Pressable, View } from 'react-native';
 import { useMe } from '@/lib/auth';
 import { dateTime, fullName } from '@/lib/format';
+import { openMeet } from '@/lib/meet';
 import { supabase } from '@/lib/supabase';
 import type { Booking } from '@/lib/types';
 import { useNow } from '@/lib/useNow';
 import { colors, font, radius, space } from '@/theme';
 import { Text } from './ui';
 
-/** Reminder card on Home for the next confirmed session in the coming 24 hours (highlighted 15 min before). */
+/** Reminder card on Home for the next confirmed session in the coming 24 hours. From 15 min before, it opens "Meet now". */
 export function UpcomingSession() {
   const { me } = useMe();
   const [next, setNext] = useState<Booking | null>(null);
@@ -39,9 +40,11 @@ export function UpcomingSession() {
   const urgent = mins <= 15;
   const other = next.tutor_id === me.id ? next.student : next.tutor;
   const when = mins <= 0 ? 'Happening now' : mins <= 60 ? `Starts in ${mins} min` : dateTime(next.starts_at);
+  const onPasa = !next.meeting_link && !!next.meeting_code;
+  const meetNow = urgent && onPasa;
 
   return (
-    <Pressable onPress={() => router.push('/activity')}>
+    <Pressable onPress={() => (meetNow ? openMeet(next.meeting_code, next.tutor_id === me.id ? 'tutor' : 'student') : router.push('/activity'))}>
       <View
         style={{
           flexDirection: 'row',
@@ -60,10 +63,10 @@ export function UpcomingSession() {
             {when} · {next.subject}
           </Text>
           <Text variant="muted">
-            With {fullName(other)} · {next.mode === 'online' ? `Online via ${next.platform}` : next.location}
+            With {fullName(other)} · {meetNow ? 'Tap to join with Meet now' : onPasa ? 'Online on PASA' : `Online via ${next.platform}`}
           </Text>
         </View>
-        <Ionicons name="chevron-forward" size={18} color={colors.muted} />
+        <Ionicons name={meetNow ? 'videocam' : 'chevron-forward'} size={meetNow ? 22 : 18} color={meetNow ? colors.warning : colors.muted} />
       </View>
     </Pressable>
   );
