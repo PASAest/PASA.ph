@@ -123,8 +123,10 @@ export default function Checkout() {
     let refId: string | null = params.id ?? null;
     try {
       if (params.type === 'booking' && booking) {
-        const { error } = await supabase.from('bookings').update({ status: 'paid' }).eq('id', booking.id).eq('status', 'accepted');
+        const { data, error } = await supabase.from('bookings').update({ status: 'paid' }).eq('id', booking.id).eq('status', 'accepted').select('id');
         if (error) throw error;
+        // Already paid, cancelled, or another account is signed in now: don't record a payment for it.
+        if (!data?.length) throw new Error('This session can’t be paid right now. Go back to My Activity and check it.');
       } else if (params.type === 'extend' && booking) {
         // One database step adds the 30 minutes and records the payment together, at the price shown here.
         const { error } = await supabase.rpc('extend_booking', { booking: booking.id, method, reference_no: ref, expected: total });

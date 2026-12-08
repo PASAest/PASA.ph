@@ -47,6 +47,7 @@ export function useProfileData(userId: string) {
         ? supabase
             .from('orders')
             .select('*, listing:listings(*), buyer:profiles!orders_buyer_id_fkey(*), seller:profiles!orders_seller_id_fkey(*)')
+            .or(`buyer_id.eq.${me.id},seller_id.eq.${me.id}`)
             .order('created_at', { ascending: false })
             .limit(20)
         : Promise.resolve({ data: [] as Order[] }),

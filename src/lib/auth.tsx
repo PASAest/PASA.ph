@@ -1,7 +1,7 @@
 import type { Session } from '@supabase/supabase-js';
 import { router } from 'expo-router';
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
-import { AppState } from 'react-native';
+import { AppState, Platform } from 'react-native';
 import { notify } from './actions';
 import { supabase } from './supabase';
 import type { Profile } from './types';
@@ -46,12 +46,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
+    let current: string | undefined;
     supabase.auth.getSession().then(async ({ data }) => {
+      current = data.session?.user.id;
       setSession(data.session);
       await loadProfile(data.session?.user.id);
       setLoading(false);
     });
     const { data } = supabase.auth.onAuthStateChange((_event, s) => {
+      // Web: tabs share one sign-in, so logging in to another account in another tab switches this tab too.
+      // Reload, so this tab shows that account instead of the old one's screens while acting as the new one.
+      const next = s?.user.id;
+      if (Platform.OS === 'web' && current && next && next !== current) return window.location.reload();
+      current = next;
       setSession(s);
       // Defer so we don't call Supabase inside the auth callback.
       setTimeout(() => loadProfile(s?.user.id), 0);

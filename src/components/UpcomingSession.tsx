@@ -25,12 +25,13 @@ export function UpcomingSession() {
         .from('bookings')
         .select('*, student:profiles!bookings_student_id_fkey(*), tutor:profiles!bookings_tutor_id_fkey(*)')
         .eq('status', 'paid')
+        .or(`student_id.eq.${me.id},tutor_id.eq.${me.id}`) // an admin account can read everyone's
         .gte('starts_at', from)
         .lte('starts_at', to)
         .order('starts_at')
         .limit(1)
         .then(({ data }) => setNext((data?.[0] as Booking) ?? null));
-    }, []),
+    }, [me.id]),
   );
 
   if (!next) return null;

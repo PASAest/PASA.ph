@@ -51,14 +51,17 @@ export default function Activity() {
   const load = async () => {
     // Cancellation requests nobody answered in time are cancelled (and refunded) first.
     await supabase.rpc('expire_cancel_requests');
+    // Only your own: an admin account can read everyone's, but this screen is for your sessions and items.
     const [b, o, r] = await Promise.all([
       supabase
         .from('bookings')
         .select('*, student:profiles!bookings_student_id_fkey(*), tutor:profiles!bookings_tutor_id_fkey(*)')
+        .or(`student_id.eq.${me.id},tutor_id.eq.${me.id}`)
         .order('starts_at', { ascending: false }),
       supabase
         .from('orders')
         .select('*, listing:listings(*), buyer:profiles!orders_buyer_id_fkey(*), seller:profiles!orders_seller_id_fkey(*)')
+        .or(`buyer_id.eq.${me.id},seller_id.eq.${me.id}`)
         .order('created_at', { ascending: false }),
       supabase.from('reviews').select('ref_id').eq('reviewer_id', me.id),
     ]);
@@ -133,8 +136,14 @@ function Notice({ icon, text, tone = 'warning' }: { icon: IconName; text: string
 
 /** Runs one step (an update on the order or booking), then shows a message or the error. */
 async function step(table: 'orders' | 'bookings', id: string, values: Record<string, unknown>, done: string, onChange: () => void) {
-  const { error } = await supabase.from(table).update(values).eq('id', id);
+  const { data, error } = await supabase.from(table).update(values).eq('id', id).select('id');
   if (error) return notify('Something went wrong', error.message);
+  // No error but nothing saved: the account signed in now isn't part of this one (for example, another tab
+  // signed in to a different account), so the database skipped it.
+  if (!data?.length) {
+    notify('Nothing was saved', 'The account signed in now isn’t part of this. Refresh the page and check which account you’re using.');
+    return onChange();
+  }
   if (done) toast(done);
   onChange();
 }
