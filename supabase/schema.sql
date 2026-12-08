@@ -482,11 +482,8 @@ where l.mode = 'rent' and not exists (select 1 from public.orders o where o.list
 alter table public.orders add column if not exists fee_on_top boolean not null default true;
 alter table public.bookings add column if not exists fee_on_top boolean not null default true;
 
--- Online Banking joins GCash and Maya for payments and withdrawals (withdrawals to a bank also record which bank).
-alter table public.payments drop constraint if exists payments_method_check;
-alter table public.payments add constraint payments_method_check check (method in ('gcash', 'maya', 'online_banking', 'cash'));
-alter table public.payouts drop constraint if exists payouts_method_check;
-alter table public.payouts add constraint payouts_method_check check (method in ('gcash', 'maya', 'online_banking'));
+-- Withdrawals to a bank also record which bank. (The allowed payment and withdrawal methods are set once, further
+-- down, so a re-run never checks today's QR Ph records against an older list.)
 alter table public.payouts add column if not exists bank text;
 
 -- The seller confirms they handed the item over ("Delivery confirmed"). After that the buyer can't cancel any more:
@@ -1299,6 +1296,53 @@ begin
   update orders set status = 'cancelled' where status = 'paid' and cancel_requested_at < now() - interval '1 hour';
   update bookings set status = 'cancelled' where status = 'paid' and cancel_requested_at < now() - interval '30 minutes';
   perform set_config('pasa.system', 'off', true);
+end $$;
+
+-- "Extend +30 min": the student pays for 30 more minutes at the session's own rate. The longer session and its
+-- payment are saved together, so the time can't be added without the payment (or the other way round).
+-- `expected` is the total the student saw at checkout; if the price changed since, nothing is saved.
+create or replace function public.extend_booking(booking uuid, method text, reference_no text, expected int)
+returns int language plpgsql security definer set search_path = public as $$
+declare
+  b bookings;
+  s app_settings;
+  tutor_plus boolean;
+  v_extra int;
+  v_fee int;
+  v_total int;
+  v_payee int;
+begin
+  select * into b from bookings where id = booking for update;
+  if b.id is null or b.student_id is distinct from auth.uid() then raise exception 'Only the student can extend this session'; end if;
+  if b.status <> 'paid' then raise exception 'Only a paid session can be extended'; end if;
+  if b.delivered_at is not null or b.received_at is not null then raise exception 'The session was already confirmed, so it can''t be extended'; end if;
+  if b.cancel_requested_at is not null then raise exception 'A cancellation was requested for this session'; end if;
+
+  select * into s from app_settings where id = 1;
+  select coalesce(plus_until > now(), false) into tutor_plus from profiles where id = b.tutor_id;
+  v_extra := round(b.amount * 30.0 / b.duration_min);
+  -- Same commission as the app's serviceFee(): the tutor rate, less the Plus discount for Plus tutors.
+  v_fee := round(v_extra * case when tutor_plus then greatest(0, s.tutor_commission * (1 - s.plus_discount_pct / 100))
+                                else s.tutor_commission end / 100);
+  -- Older bookings added the fee on top; newer ones take it from the tutor's pay.
+  if b.fee_on_top is distinct from false then
+    v_total := v_extra + v_fee;
+    v_payee := v_extra;
+  else
+    v_total := v_extra;
+    v_payee := v_extra - v_fee;
+  end if;
+  if expected is distinct from v_total then
+    raise exception 'The price changed to ₱%. Go back and try again.', v_total;
+  end if;
+
+  update bookings set duration_min = b.duration_min + 30, amount = b.amount + v_extra, fee = b.fee + v_fee where id = b.id;
+  insert into payments (payer_id, payee_id, ref_type, ref_id, method, amount, fee, payee_amount, reference_no, status)
+    values (b.student_id, b.tutor_id, 'booking', b.id, extend_booking.method, v_total, v_fee, v_payee, extend_booking.reference_no, 'held');
+  perform notify(b.tutor_id, 'Session extended by 30 minutes',
+    display_name(b.student_id) || ' added 30 minutes to the ' || b.subject || ' session and paid for it. You get ₱'
+    || v_payee || ' more once you both confirm.', '/activity');
+  return v_total;
 end $$;
 do $$ begin
   if exists (select 1 from pg_extension where extname = 'pg_cron') then

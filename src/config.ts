@@ -102,7 +102,8 @@ export const BANKS = [
   'BDO Unibank', 'BPI', 'Metrobank', 'UnionBank', 'Landbank', 'PNB', 'Security Bank', 'RCBC', 'China Bank', 'EastWest Bank',
   'GoTyme Bank', 'Maribank', 'ShopeePay', 'GrabPay',
 ];
-export const ANDROID_APK_URL = 'https://expo.dev/artifacts/eas/hE0h1mNmTYPfVY0db2sHJLVzBoeGPNytUC17xrTt1sg.apk';
+// EAS deletes build files two weeks after the build, so rebuild and update this link before then (this one: 16 Dec 2026).
+export const ANDROID_APK_URL = 'https://expo.dev/artifacts/eas/Y2rNHwB68RtJCUEvAuhdLePOYZJ1lzz6kcsQ3vWoyQs.apk';
 // Store badges on the landing page. PASA isn't listed yet: the Google Play badge downloads ANDROID_APK_URL while it's set,
 // and the App Store badge opens the App Store itself.
 // Swap in the app's own store pages once it's published.

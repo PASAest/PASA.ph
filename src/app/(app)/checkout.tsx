@@ -126,11 +126,10 @@ export default function Checkout() {
         const { error } = await supabase.from('bookings').update({ status: 'paid' }).eq('id', booking.id).eq('status', 'accepted');
         if (error) throw error;
       } else if (params.type === 'extend' && booking) {
-        const { error } = await supabase
-          .from('bookings')
-          .update({ duration_min: booking.duration_min + 30, amount: booking.amount + extendBy, fee: booking.fee + summary.fee })
-          .eq('id', booking.id);
+        // One database step adds the 30 minutes and records the payment together, at the price shown here.
+        const { error } = await supabase.rpc('extend_booking', { booking: booking.id, method, reference_no: ref, expected: total });
         if (error) throw error;
+        return ref;
       } else if (params.type === 'order' && listing) {
         // Someone else may have bought it while this screen was open.
         const { data: fresh } = await supabase.from('listings').select('status').eq('id', listing.id).single();
@@ -165,7 +164,7 @@ export default function Checkout() {
         if (error) throw error;
         await refreshProfile();
       }
-      await supabase.from('payments').insert({
+      const { error } = await supabase.from('payments').insert({
         payer_id: me.id,
         payee_id: summary.payeeId,
         ref_type: summary.refType,
@@ -177,6 +176,7 @@ export default function Checkout() {
         reference_no: ref,
         status: summary.payeeId ? 'held' : 'paid',
       });
+      if (error) throw error;
       return ref;
     } catch (e) {
       notify('Payment failed', (e as Error).message);

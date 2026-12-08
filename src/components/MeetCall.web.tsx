@@ -26,10 +26,12 @@ type Info = {
 };
 type Phase = 'loading' | 'invalid' | 'closed' | 'lobby' | 'call' | 'left';
 type Link = 'waiting' | 'connecting' | 'connected' | 'lost' | 'failed';
-type Signal = { from: string; to: string | null; type: 'offer' | 'answer' | 'ice' | 'bye'; data?: unknown };
+type Signal = { from: string; to: string | null; type: 'offer' | 'answer' | 'ice' | 'bye' | 'restart'; data?: unknown };
+type Facing = 'user' | 'environment';
 
-// Public STUN servers let the two browsers find a direct route to each other.
-const ICE_SERVERS: RTCIceServer[] = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }];
+// Public STUN servers let the two browsers find a direct route to each other. On mobile data and many school or
+// home Wi-Fi networks there isn't one, so relay (TURN) servers from /api/turn are added when the session opens.
+const STUN: RTCIceServer[] = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }];
 
 const C = {
   bg: '#0B1722',
@@ -65,6 +67,7 @@ class Call {
   local: MediaStream | null = null;
   screen: MediaStreamTrack | null = null;
   queued: RTCIceCandidateInit[] = [];
+  ice: RTCIceServer[] = STUN;
 
   constructor(
     private code: string,
@@ -81,7 +84,7 @@ class Call {
     this.pc?.close();
     this.queued = [];
     this.on.remote(null);
-    const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+    const pc = new RTCPeerConnection({ iceServers: this.ice });
     const stream = this.local;
     for (const kind of ['audio', 'video'] as const) {
       const track = kind === 'video' && this.screen ? this.screen : stream?.getTracks().find((t) => t.kind === kind);
@@ -143,6 +146,8 @@ class Call {
         this.peer = null;
         this.reset();
         this.on.link('waiting');
+      } else if (msg.type === 'restart' && msg.from === this.peer && this.me < this.peer) {
+        await this.offer(true);
       }
     } catch {
       this.on.link('failed');
@@ -194,6 +199,49 @@ class Call {
     this.local = stream;
   }
 
+  /** Adds relay servers. A connection that's already open uses them the next time it reconnects. */
+  setRelays(servers: RTCIceServer[]) {
+    this.ice = [...STUN, ...servers];
+    try {
+      this.pc?.setConfiguration({ ...this.pc.getConfiguration(), iceServers: this.ice });
+    } catch {}
+  }
+
+  /** Back on the page (a phone that switched apps can lose the connection): reconnect if it dropped. */
+  resume() {
+    const st = this.pc?.connectionState;
+    if (!this.peer || (st !== 'disconnected' && st !== 'failed')) return;
+    if (this.me < this.peer) this.offer(true);
+    else this.send('restart'); // the one who started the call makes the new offer
+  }
+
+  /**
+   * Switches between the front and back camera on a phone. Returns the new camera and mic stream and the camera that
+   * actually opened (if the other one can't, the current one is reopened), or null if no camera could be opened.
+   */
+  async switchCamera(facing: Facing): Promise<{ stream: MediaStream; facing: Facing } | null> {
+    const local = this.local;
+    const old = local?.getVideoTracks()[0];
+    if (!local || !old) return null;
+    const enabled = old.enabled;
+    old.stop(); // many phones can't open two cameras at once
+    const open = async (f: Facing) =>
+      (await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: f }, width: 1280, height: 720 } })).getVideoTracks()[0];
+    let opened = facing;
+    let track: MediaStreamTrack | null;
+    try {
+      track = await open(facing);
+    } catch {
+      opened = facing === 'user' ? 'environment' : 'user';
+      track = await open(opened).catch(() => null);
+    }
+    if (!track) return null;
+    track.enabled = enabled;
+    if (!this.screen) await this.videoSender()?.replaceTrack(track);
+    this.local = new MediaStream([...local.getAudioTracks(), track]);
+    return { stream: this.local, facing: opened };
+  }
+
   /** Turns everything off for good (closing the page). */
   stop() {
     this.leave();
@@ -242,6 +290,9 @@ export function MeetCall({ code, as }: MeetCallProps) {
   const [remoteName, setRemoteName] = useState('');
   const [link, setLink] = useState<Link>('waiting');
   const [crowded, setCrowded] = useState(false);
+  const [facing, setFacing] = useState<Facing>('user');
+  const [canFlip, setCanFlip] = useState(false);
+  const [soundBlocked, setSoundBlocked] = useState(false);
   const [call] = useState(() => new Call(code, { link: setLink, remote: setRemote, peerName: setRemoteName, crowded: setCrowded }));
   const sharing = !!screen;
 
@@ -259,11 +310,18 @@ export function MeetCall({ code, as }: MeetCallProps) {
       if (uid === row.tutor_id) setRole('tutor');
       else if (uid === row.student_id) setRole('student');
       setPhase(row.status === 'paid' ? 'lobby' : 'closed');
+      if (row.status !== 'paid') return;
+      // Relay servers, so the call also connects on mobile data. Fetched while in the lobby, before joining.
+      try {
+        const r = await fetch(`/api/turn?code=${encodeURIComponent(code)}`);
+        const d = r.ok ? ((await r.json()) as { iceServers?: RTCIceServer[] }) : null;
+        if (d?.iceServers?.length) call.setRelays(d.iceServers);
+      } catch {} // the local dev server has no /api; calls still connect wherever a direct route exists
     })();
     return () => {
       alive = false;
     };
-  }, [code]);
+  }, [code, call]);
 
   // Camera and microphone. Falls back to sound only, then to watching and listening only.
   useEffect(() => {
@@ -289,6 +347,11 @@ export function MeetCall({ code, as }: MeetCallProps) {
         call.attachMedia(stream);
         setLocal(stream);
         setCamOn(stream.getVideoTracks().length > 0);
+        // Phones have a front and a back camera: offer a flip button.
+        if (stream.getVideoTracks().length) {
+          const cams = (await md.enumerateDevices().catch(() => [])).filter((d) => d.kind === 'videoinput');
+          if (alive) setCanFlip(cams.length > 1);
+        }
       }
     })();
     return () => {
@@ -305,6 +368,38 @@ export function MeetCall({ code, as }: MeetCallProps) {
       call.stop();
     };
   }, [call]);
+
+  // During the call: keep the phone's screen on, and on coming back to this page (after switching apps) reconnect
+  // if the connection dropped. The end time is re-read too, in case the student extended the session meanwhile.
+  useEffect(() => {
+    if (phase !== 'call') return;
+    let lock: WakeLockSentinel | null = null;
+    const keepAwake = () => {
+      navigator.wakeLock
+        ?.request('screen')
+        .then((l) => (lock = l))
+        .catch(() => {});
+    };
+    const refresh = async () => {
+      const { data } = await supabase.rpc('meeting_info', { code });
+      const row = (data as Info[] | null)?.[0];
+      if (row) setInfo(row);
+    };
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible') return;
+      call.resume();
+      keepAwake();
+      refresh();
+    };
+    keepAwake();
+    const timer = setInterval(refresh, 60000);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+      lock?.release().catch(() => {});
+    };
+  }, [phase, call, code]);
 
   const myName = info ? (role === 'tutor' ? info.tutor_name : role === 'student' ? info.student_name : 'Guest') : '';
   const otherName = info ? (role === 'tutor' ? info.student_name : role === 'student' ? info.tutor_name : 'the other person') : '';
@@ -343,6 +438,18 @@ export function MeetCall({ code, as }: MeetCallProps) {
     if (track) setScreen(new MediaStream([track]));
   };
   const canShare = typeof navigator !== 'undefined' && !!navigator.mediaDevices?.getDisplayMedia && !narrow && !!local?.getVideoTracks().length;
+  const flip = async () => {
+    const r = await call.switchCamera(facing === 'user' ? 'environment' : 'user');
+    if (!r) return setCamOn(false);
+    setFacing(r.facing);
+    setLocal(r.stream);
+  };
+  // Some phones won't start the other person's sound until you tap the page.
+  const unblockSound = () => {
+    document.querySelectorAll('video').forEach((v) => v.play().catch(() => {}));
+    setSoundBlocked(false);
+  };
+  const blocked = () => setSoundBlocked(true);
 
   // ── Screens ──────────────────────────────────────────
   const header = (
@@ -405,14 +512,15 @@ export function MeetCall({ code, as }: MeetCallProps) {
         <ScrollView contentContainerStyle={{ flexGrow: 1, alignItems: 'center', justifyContent: 'center', padding: 16, gap: 16 }}>
           <View style={{ width: '100%', maxWidth: 640, aspectRatio: 16 / 9, borderRadius: 18, overflow: 'hidden', backgroundColor: C.panel }}>
             {local && local.getVideoTracks().length > 0 && camOn ? (
-              <Video stream={local} muted mirror />
+              <Video stream={local} muted mirror={facing === 'user'} />
             ) : (
-              <Placeholder name={myName || 'You'} note={local ? 'Camera off' : 'Starting camera…'} />
+              <Placeholder name={myName || 'You'} note={local ? 'Camera off' : mediaNote ? 'No camera' : 'Starting camera…'} />
             )}
           </View>
           <View style={{ flexDirection: 'row', gap: 12 }}>
             <RoundButton icon={micOn ? 'mic' : 'mic-off'} off={!micOn} onPress={toggleMic} disabled={!local?.getAudioTracks().length} label="Mic" />
             <RoundButton icon={camOn ? 'videocam' : 'videocam-off'} off={!camOn} onPress={toggleCam} disabled={!local?.getVideoTracks().length} label="Camera" />
+            {canFlip && <RoundButton icon="camera-reverse-outline" onPress={flip} disabled={!camOn} label="Flip" />}
           </View>
           <View style={{ alignItems: 'center', gap: 6, maxWidth: 480 }}>
             <Text style={{ color: C.text, fontFamily: font.black, fontSize: 22, textAlign: 'center' }}>Ready to join?</Text>
@@ -439,7 +547,7 @@ export function MeetCall({ code, as }: MeetCallProps) {
       {header}
       <View style={{ flex: 1, marginHorizontal: narrow ? 0 : 16, borderRadius: narrow ? 0 : 18, overflow: 'hidden', backgroundColor: C.panel }}>
         {remote && remoteHasVideo && link !== 'waiting' ? (
-          <Video stream={remote} contain />
+          <Video stream={remote} contain onBlocked={blocked} />
         ) : (
           <Placeholder
             name={shownOther || 'Other'}
@@ -448,12 +556,37 @@ export function MeetCall({ code, as }: MeetCallProps) {
                 ? `Waiting for ${shownOther} to join…`
                 : link === 'failed'
                   ? 'Couldn’t connect. Try Wi-Fi or another network, then rejoin.'
-                  : 'Connecting…'
+                  : link === 'connected'
+                    ? `${shownOther}’s camera is off`
+                    : link === 'lost'
+                      ? 'Reconnecting…'
+                      : 'Connecting…'
             }
           />
         )}
         {/* Sound plays even when the other person's camera is off. */}
-        {remote && !remoteHasVideo && <Video stream={remote} hidden />}
+        {remote && !remoteHasVideo && <Video stream={remote} hidden onBlocked={blocked} />}
+        {soundBlocked && remote && (
+          <Pressable
+            onPress={unblockSound}
+            style={{
+              position: 'absolute',
+              left: 12,
+              right: 12,
+              top: crowded ? 70 : 12,
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 8,
+              backgroundColor: C.sky,
+              borderRadius: 12,
+              padding: 12,
+            }}
+          >
+            <Ionicons name="volume-high" size={18} color="#06243A" />
+            <Text style={{ color: '#06243A', fontFamily: font.black }}>Tap to hear {shownOther || 'the other person'}</Text>
+          </Pressable>
+        )}
         {crowded && (
           <View style={{ position: 'absolute', top: 12, left: 12, right: 12, backgroundColor: '#3A2D14', borderRadius: 10, padding: 10 }}>
             <Text style={{ color: '#F5B94A', fontSize: 13 }}>Someone else opened this link too. PASA Meet is one-on-one, so only one other person is shown.</Text>
@@ -474,7 +607,7 @@ export function MeetCall({ code, as }: MeetCallProps) {
           }}
         >
           {local && (camOn || sharing) && local.getVideoTracks().length > 0 ? (
-            <Video stream={screen ?? local} muted mirror={!sharing} />
+            <Video stream={screen ?? local} muted mirror={!sharing && facing === 'user'} />
           ) : (
             <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
               <Ionicons name="videocam-off" size={22} color={C.muted} />
@@ -485,6 +618,7 @@ export function MeetCall({ code, as }: MeetCallProps) {
       <View style={{ flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: narrow ? 14 : 18, paddingVertical: 14 }}>
         <RoundButton icon={micOn ? 'mic' : 'mic-off'} off={!micOn} onPress={toggleMic} disabled={!local?.getAudioTracks().length} label="Mic" />
         <RoundButton icon={camOn ? 'videocam' : 'videocam-off'} off={!camOn} onPress={toggleCam} disabled={!local?.getVideoTracks().length} label="Camera" />
+        {canFlip && <RoundButton icon="camera-reverse-outline" onPress={flip} disabled={!camOn || sharing} label="Flip" />}
         {canShare && <RoundButton icon="desktop-outline" off={sharing} onPress={share} label={sharing ? 'Stop sharing' : 'Share screen'} />}
         <RoundButton icon="call" danger onPress={leave} label="Leave" />
       </View>
@@ -496,14 +630,34 @@ function Shell({ children }: { children: React.ReactNode }) {
   return <View style={{ flex: 1, backgroundColor: C.bg }}>{children}</View>;
 }
 
-function Video({ stream, muted, mirror, contain, hidden }: { stream: MediaStream; muted?: boolean; mirror?: boolean; contain?: boolean; hidden?: boolean }) {
+function Video({
+  stream,
+  muted,
+  mirror,
+  contain,
+  hidden,
+  onBlocked,
+}: {
+  stream: MediaStream;
+  muted?: boolean;
+  mirror?: boolean;
+  contain?: boolean;
+  hidden?: boolean;
+  /** Called when the browser won't start the sound without a tap. */
+  onBlocked?: () => void;
+}) {
   const style: CSSProperties = hidden
     ? { width: 1, height: 1, opacity: 0, position: 'absolute' }
     : { width: '100%', height: '100%', objectFit: contain ? 'contain' : 'cover', transform: mirror ? 'scaleX(-1)' : undefined, background: '#000' };
   return (
     <video
       ref={(el) => {
-        if (el && el.srcObject !== stream) el.srcObject = stream;
+        if (!el || el.srcObject === stream) return;
+        el.srcObject = stream;
+        // autoPlay alone can silently fail on phones, so start it here and notice when it's refused.
+        el.play().catch((e: DOMException) => {
+          if (e.name === 'NotAllowedError') onBlocked?.();
+        });
       }}
       autoPlay
       playsInline
